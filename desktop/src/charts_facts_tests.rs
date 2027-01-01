@@ -141,6 +141,31 @@ fn the_highest_is_the_highest_point_the_chart_draws() {
 }
 
 #[test]
+fn the_highest_beside_a_missed_second_is_the_part_the_chart_draws_there() {
+    // Goal: where a missed second breaks the line within a point, the words name the height of the
+    // part that stands highest, as the chart draws it, and not a mean across the break.
+    // Method: on a plot with a point every five seconds, read five of 30, then two of 50, miss one
+    // and read two of 0.
+    let readings: Vec<_> = (0..10)
+        .map(|second| match second {
+            0..5 => (second, Some(30.0)),
+            5..7 => (second, Some(50.0)),
+            7 => (second, None),
+            _ => (second, Some(0.0)),
+        })
+        .collect();
+
+    let facts = line_facts(&chart(&readings), 0, px(NARROW));
+
+    let highest = Highest {
+        value: 50.0,
+        seconds: 2,
+        second: FIRST + 7,
+    };
+    assert_eq!(facts.highest, Some(highest));
+}
+
+#[test]
 fn a_point_the_chart_cuts_is_never_the_highest() {
     // Goal: the chart draws no mean of a span its range cuts, so the words name none.
     // Method: start the range two seconds into a span whose readings are the highest.

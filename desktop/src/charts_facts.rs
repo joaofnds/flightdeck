@@ -62,32 +62,16 @@ impl Mean {
 /// What line `line` of `panel` comes to on a plot `width` wide. A line drawn below zero to stand
 /// apart from another reads above it, and only the battery's power is ever less than nothing.
 pub(crate) fn line_facts(panel: &Panel, line: usize, width: Pixels) -> LineFacts {
-    let Some(clock) = panel_clock(panel) else {
-        return LineFacts::default();
-    };
-
-    let window = clock.window.first..clock.window.first + clock.window.span;
-    let mut points = Drawn::new(clock.span_seconds(width), window);
-    let mut seconds_read = 0;
-    for reading in line_readings(panel, line) {
-        seconds_read += reading.recorded;
-        let Some(value) = reading.value else {
-            continue;
-        };
-        match clock.span_index(reading.second, points.seconds) {
-            Some(span) => points.add(span, value, reading.seconds),
-            None => points.add_alone(clock.covered(reading.second), value),
-        }
-    }
-
     let highest = match condensed(panel, line, width) {
         Some(stretches) => highest_stretch(&stretches),
-        None => points.highest(),
+        None => highest_point(&line_points(panel, line, width)),
     };
     LineFacts {
         mean: line_mean(panel, line),
         highest,
-        seconds_read,
+        seconds_read: line_readings(panel, line)
+            .map(|reading| reading.recorded)
+            .sum(),
     }
 }
 
@@ -104,6 +88,14 @@ fn highest_stretch(stretches: &[Stretch]) -> Option<Highest> {
         .iter()
         .reduce(|high, next| if next.value > high.value { next } else { high })?;
     Some(Highest::over(highest.seconds.clone(), highest.value))
+}
+
+/// The first of the highest among `points` that the window holds whole.
+fn highest_point(points: &[Point]) -> Option<Highest> {
+    let whole = points.iter().filter(|point| point.whole);
+    let values = whole.filter_map(|point| Some((point, point.mean.value()?)));
+    let (point, value) = values.reduce(|high, next| if next.1 > high.1 { next } else { high })?;
+    Some(Highest::over(point.seconds.clone(), value))
 }
 
 /// The mean of what line `line` of `panel` read, each reading counted for the seconds of it that
@@ -187,51 +179,75 @@ pub(crate) fn line_highs(panel: &Panel, line: usize) -> Vec<LineStretch> {
 /// it draws them. A span with a missed second gives a stretch each side of it, and one the window
 /// cuts gives none.
 pub(super) fn line_stretches(panel: &Panel, line: usize, width: Pixels) -> Vec<LineStretch> {
-    let Some(clock) = panel_clock(panel) else {
-        return Vec::new();
-    };
-
     if let Some(stretches) = condensed(panel, line, width) {
         let stretches = stretches.into_iter();
         let whole = stretches.map(|stretch| LineStretch::whole(stretch.covered, stretch.value));
         return whole.collect();
     }
 
+    let points = line_points(panel, line, width).into_iter();
+    let stretches =
+        points.filter_map(|point| Some(LineStretch::whole(point.seconds, point.mean.value()?)));
+    stretches.collect()
+}
+
+/// One point a line draws at the mean of its readings.
+struct Point {
+    /// The span of the clock it stands for, none for a reading that covers more than one.
+    span: Option<u64>,
+    /// The seconds of the window it covers.
+    seconds: std::ops::Range<u64>,
+    mean: Mean,
+    /// Whether the window holds all it covers, which a reading longer than a span can pass.
+    whole: bool,
+}
+
+/// The points line `line` of `panel` draws on a plot `width` wide where each is the mean of all its
+/// readings. A missed second parts a span's point in two, and a span the window cuts has none.
+fn line_points(panel: &Panel, line: usize, width: Pixels) -> Vec<Point> {
+    let Some(clock) = panel_clock(panel) else {
+        return Vec::new();
+    };
+
     let window = clock.window.first..clock.window.first + clock.window.span;
+    let holds =
+        |seconds: &std::ops::Range<u64>| window.start <= seconds.start && seconds.end <= window.end;
     let span_seconds = clock.span_seconds(width);
-    let mut stretches: Vec<(Option<u64>, std::ops::Range<u64>, Mean)> = Vec::new();
+    let mut points: Vec<Point> = Vec::new();
     for reading in line_readings(panel, line) {
         let Some(value) = reading.value else {
             continue;
         };
         let span = clock.span_index(reading.second, span_seconds);
-        if span.is_some_and(|span| {
-            let first = span * span_seconds;
-            first < window.start || first + span_seconds > window.end
-        }) {
+        let whole = holds(&span.map_or_else(
+            || clock.covered(reading.second),
+            |span| span * span_seconds..(span + 1) * span_seconds,
+        ));
+        if span.is_some() && !whole {
             continue;
         }
 
         let seconds = reading.first..reading.first + reading.seconds;
-        match stretches.last_mut() {
-            Some((last, covered, mean))
-                if span.is_some() && *last == span && covered.end == seconds.start =>
+        match points.last_mut() {
+            Some(point)
+                if span.is_some() && point.span == span && point.seconds.end == seconds.start =>
             {
-                covered.end = seconds.end;
-                mean.add(value, reading.seconds);
+                point.seconds.end = seconds.end;
+                point.mean.add(value, reading.seconds);
             }
             _ => {
                 let mut mean = Mean::default();
                 mean.add(value, reading.seconds);
-                stretches.push((span, seconds, mean));
+                points.push(Point {
+                    span,
+                    seconds,
+                    mean,
+                    whole,
+                });
             }
         }
     }
-
-    let stretches = stretches.into_iter();
-    let stretches =
-        stretches.filter_map(|(_, seconds, mean)| Some(LineStretch::whole(seconds, mean.value()?)));
-    stretches.collect()
+    points
 }
 
 /// One reading of a line, over the seconds of the window that it alone covers.
@@ -304,76 +320,6 @@ fn line_readings(panel: &Panel, line: usize) -> impl Iterator<Item = LineReading
             })
         })
     })
-}
-
-/// The points a line draws, one at a time, and the highest of those gone by.
-struct Drawn {
-    /// The seconds each point is the mean of.
-    seconds: u64,
-    window: std::ops::Range<u64>,
-    /// The span of the clock under way, and its readings so far.
-    point: Option<(u64, Mean)>,
-    highest: Option<Highest>,
-}
-
-impl Drawn {
-    fn new(seconds: u64, window: std::ops::Range<u64>) -> Self {
-        Self {
-            seconds,
-            window,
-            point: None,
-            highest: None,
-        }
-    }
-
-    /// Counts a reading for the point of its `span`. A span the window cuts draws none.
-    fn add(&mut self, span: u64, value: f32, seconds: u64) {
-        let first = span * self.seconds;
-        if first < self.window.start || first + self.seconds > self.window.end {
-            return;
-        }
-
-        if self.point.is_some_and(|(of, _)| of != span) {
-            self.finish();
-        }
-        let (_, mean) = self.point.get_or_insert((span, Mean::default()));
-        mean.add(value, seconds);
-    }
-
-    /// Counts a reading that covers more than one span, `seconds`, and so is a point of its own.
-    /// One the window cuts draws none.
-    fn add_alone(&mut self, seconds: std::ops::Range<u64>, value: f32) {
-        self.finish();
-        if self.window.start <= seconds.start && seconds.end <= self.window.end {
-            self.rise(value, seconds);
-        }
-    }
-
-    /// Ends the point under way.
-    fn finish(&mut self) {
-        let Some((span, mean)) = self.point.take() else {
-            return;
-        };
-        let Some(value) = mean.value() else {
-            return;
-        };
-        let first = span * self.seconds;
-        self.rise(value, first..first + self.seconds);
-    }
-
-    /// Has a point of `value` over `seconds` take the place of a lower one.
-    fn rise(&mut self, value: f32, seconds: std::ops::Range<u64>) {
-        if self.highest.is_some_and(|highest| highest.value >= value) {
-            return;
-        }
-
-        self.highest = Some(Highest::over(seconds, value));
-    }
-
-    fn highest(mut self) -> Option<Highest> {
-        self.finish();
-        self.highest
-    }
 }
 
 /// `part` of `whole`, from 0 to 1. The two are read a moment apart, so a part can pass its whole.
