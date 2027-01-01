@@ -480,6 +480,30 @@ mod by_app {
     }
 
     #[test]
+    fn a_peak_is_around_the_minute_it_stands_closest_to() {
+        // Goal: a reader who looks for the peak at the time given finds it there on the axis, and
+        // no peak is around a time still to come. Method: a minute's mean that ends 29 and 30
+        // seconds past a minute, and one that ends 30 past the minute the range ends in.
+        let minute = super::LAST / 60 * 60 - 600;
+        let around = |second, last| {
+            let mut lines = stack(&[("node", 6.0)], 0.0, 8.0);
+            lines.last_mut().unwrap().facts.highest = Some(Highest {
+                second,
+                ..highest(12.0, 60)
+            });
+            let mut readings = readings(lines);
+            readings.when.last = last;
+            let said = spoken(Part::Processor, &readings).lines[0][1].clone();
+            said.split("around ").nth(1).unwrap().to_owned()
+        };
+        let at = |second| format!("{}.", clock(second, false));
+
+        assert_eq!(around(minute + 29, super::LAST), at(minute));
+        assert_eq!(around(minute + 30, super::LAST), at(minute + 60));
+        assert_eq!(around(minute + 30, minute + 45), at(minute));
+    }
+
+    #[test]
     fn a_highest_point_that_reads_as_the_average_is_left_out() {
         // Goal: no sentence repeats the reading just given, as "41 GB on average. The graph peaks
         // at 41 GB for one minute" does. Method: a point that rounds to the average, then one

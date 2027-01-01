@@ -771,7 +771,7 @@ fn peak((line, format): (&Heard, Format), when: &When) -> Option<Peak> {
     Some(Peak {
         value,
         lasted: Some(length),
-        time: at_time(highest.second, when, "around"),
+        time: around_time(highest.second, when),
     })
 }
 
@@ -832,6 +832,17 @@ pub(crate) fn format_of(part: Part) -> Format {
         unreachable!("each part has a graph");
     };
     graph.format()
+}
+
+/// "around 09:06", the minute closest to `second`, where a reader of the axis looks for it, and no
+/// minute the range has not reached. A range short enough to read seconds gives the second.
+fn around_time(second: u64, when: &When) -> String {
+    let closest = if when.seconds <= SECONDS_READ_MAX {
+        second
+    } else {
+        (second + 30).min(when.last)
+    };
+    at_time(closest, when, "around")
 }
 
 /// "at 09:06", with the day where a reader would take it for another.
