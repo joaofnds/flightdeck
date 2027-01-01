@@ -224,7 +224,9 @@ source into a second and checks it against that read:
   since the reading is from before the exit, and that tells the row from one of a final reading,
   whose footprint is zero. Where the last reading shows no CPU time past the tick before, or
   nothing read the process, what it used is absent as exit unknown, and where macOS refused the
-  final read, as refused. Its memory and threads are then absent as gone too. A reader takes a
+  final read, as refused. Its memory and threads are then absent as gone too. The row still names
+  the process and its program where the tick before read both and no exec was noticed since, so what
+  else knows it by its pid, such as its network traffic, counts for its App. A reader takes a
   gauge absent as gone for nothing held at the tick, so the sum of its App is whole. Only a
   reading
   whose creation matches the watch can supply the row's identity and usage. A program needs a

@@ -469,7 +469,13 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
                 };
                 (kind, started(*pid))
             }
-            Event::Exec { pid } => (EventKind::Exec, started(*pid)),
+            Event::Exec { pid } => {
+                let read = started(*pid);
+                if let Some(index) = self.processes.entry(*pid) {
+                    self.processes.current[index].exec = true;
+                }
+                (EventKind::Exec, read)
+            }
             Event::Exit { pid, last, noticed } => {
                 assert_eq!(*pid, source.pid);
                 let EventCreation::Exit(exit) = source.creation else {
@@ -724,6 +730,9 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
             self.process_rows_left_out += 1;
             return identity.start_awake_ns;
         };
+        if creation.is_err() && self.fill_processes_exit_unread(second, (index, exit), last, tick) {
+            return identity.start_awake_ns;
+        }
         let ended = creation.ok();
         if let Some(ended) = ended {
             self.processes
@@ -766,6 +775,59 @@ impl<const PROCESS_ROWS: bool> SecondFill<PROCESS_ROWS> {
             self.push_process(second, row);
         }
         identity.start_awake_ns
+    }
+
+    /// Gives the watched process at pid `index` its row where nothing could read its `exit`, as
+    /// where its parent reaped it first. The watch ties the exit to the process a sweep read
+    /// before, so the row names it, and only what it used since is unknown. Gives whether it has a
+    /// row, which it has not where it ran another program since, since nothing names that.
+    fn fill_processes_exit_unread(
+        &mut self,
+        second: &mut Second,
+        (index, exit): (usize, &crate::tracker::ExitSource),
+        last: &Result<crate::processes::Usage, Unreadable>,
+        tick: u64,
+    ) -> bool {
+        let Some(unique_id) = exit.watched_lifetime().map(std::num::NonZero::get) else {
+            return false;
+        };
+        let tables = &mut self.processes;
+        tables.retire_name(index, unique_id, None, tick);
+        if tables.read_at[index] == tick + 1 && tables.unique_ids[index] == unique_id {
+            return true; // The row of this tick's sweep.
+        }
+        let watched = ProcessCreation {
+            unique_id,
+            pid_version: 0, // The read before says which, since an exec alone changes it.
+        };
+        let replaced_image = tables.current[index].exec;
+        let Some(before) = tables.take_previous_exited(index, watched, tick) else {
+            return false;
+        };
+        let Some(program) = known(before.program).filter(|_| !replaced_image) else {
+            return false;
+        };
+        if !PROCESS_ROWS {
+            return true;
+        }
+        if second.processes.len() == second.processes.capacity() {
+            self.process_rows_left_out += 1;
+            return true;
+        }
+        let identity = identity_of(tables.pids[index], Some(before.creation), before.start);
+        tables.current[index].identity = Some(identity);
+        let reason = match last {
+            Err(Unreadable::Refused) => Absence::Refused,
+            Ok(_) | Err(Unreadable::Gone) => Absence::ExitUnknown,
+        };
+        let row = SecondProcess {
+            identity,
+            program,
+            usage: usage_ended(reason),
+            attribution: attribution_of(Some(before), Some(before.creation), Ok(program)),
+        };
+        self.push_process(second, row);
+        true
     }
 
     /// The totals of each coalition that count for an App, the one of the program `app_of`
@@ -835,6 +897,8 @@ struct Current {
     identity: Option<ProcessIdentity>,
     named: Option<(ProcessCreation, u32, usize)>,
     unavailable: Option<(ProcessCreation, ProgramUnavailable)>,
+    /// Whether an exec was noticed, which a reading of the tick before knows nothing of.
+    exec: bool,
 }
 
 impl<const PROCESS_ROWS: bool> ProcessTables<PROCESS_ROWS> {

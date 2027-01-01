@@ -634,6 +634,99 @@ fn an_exit_without_a_reading_names_only_the_event() {
     assert!(user_time(&second.processes[0]).is_err());
 }
 
+/// An exit of the process `unique_id` that nothing could read, as where its parent reaped it first.
+fn exit_unread(mut read: TickRead, unique_id: u64, last: Unreadable) -> TickRead {
+    read.events.push(Event::Exit {
+        pid: 42,
+        last: Err(last),
+        noticed: Noticed::OnExit,
+    });
+    read.event_identities.push(EventIdentity {
+        pid: 42,
+        creation: EventCreation::Exit(ExitSource {
+            watched_unique_id: Some(unique_id),
+            ..ExitSource::unwatched(Err(IdentityUnavailable::Gone))
+        }),
+    });
+    read
+}
+
+#[test]
+fn an_exit_nothing_read_keeps_the_name_the_tick_before_read() {
+    // Goal: what a program moved over the network right before it ended counts for it, also where
+    // its parent reaped it before anything could be read, while nobody makes up what it used.
+    // Method: read a process at one tick, give its exit to the next with no reading, gone or
+    // refused, and read the row.
+    let id = creation(7, 2);
+    for (last, reason) in [
+        (Unreadable::Gone, Absence::ExitUnknown),
+        (Unreadable::Refused, Absence::Refused),
+    ] {
+        let mut run = fill();
+        let live = TickRead::default().live(process(42, 40), measured(id, 3));
+        second_of(&mut run, &live, 1);
+
+        let second = second_of(&mut run, &exit_unread(TickRead::default(), 7, last), 2);
+
+        assert_eq!(second.processes.len(), 1);
+        let row = &second.processes[0];
+        let identity = [row.identity.unique_id, u64::from(row.program)];
+        assert_eq!((row.identity.pid, identity), (42, [7, 3]));
+        assert_eq!(row.identity.pid_version, 2);
+        assert_eq!(row.attribution, Attribution::App);
+        let (counters, others) = row.usage.absences.split_at(PROCESS_GAUGE_FIRST);
+        assert!(counters.iter().all(|&absence| absence == Some(reason)));
+        let gauges = &others[..PROCESS_GAUGES];
+        assert!(gauges.iter().all(|&it| it == Some(Absence::Gone)));
+        // The event tells only of what was read at the exit.
+        assert_eq!(second.events[0].identity.unique_id, 0);
+    }
+}
+
+#[test]
+fn an_exit_nothing_read_after_this_ticks_sweep_adds_no_row() {
+    // Goal: a process has one row in a second, since what a report says of a pid goes to none of
+    // two.
+    // Method: read a process at two ticks and give the second its exit too, with no reading.
+    let id = creation(7, 2);
+    let live = |steps| TickRead::default().live(process(42, steps), measured(id, 3));
+    let mut run = fill();
+    second_of(&mut run, &live(40), 1);
+
+    let second = second_of(&mut run, &exit_unread(live(50), 7, Unreadable::Gone), 2);
+
+    assert_eq!(second.processes.len(), 1);
+    assert_eq!(user_time(&second.processes[0]), Ok(10));
+}
+
+#[test]
+fn an_exit_nothing_read_names_no_program_that_may_not_have_run_last() {
+    // Goal: what one program moved never counts for another.
+    // Method: read a process at a tick, and have the next notice that it ran another program, that
+    // the exit is of a process that had the pid before, or nothing for a tick in between.
+    let id = creation(7, 2);
+    let gone = Unreadable::Gone;
+    let execed = TickRead::default().exec(42, IdentityObservation::EMPTY.identity);
+    let cases = [
+        (exit_unread(execed, 7, gone), 2),
+        (exit_unread(TickRead::default(), 6, gone), 2),
+        (exit_unread(TickRead::default(), 7, gone), 3),
+    ];
+    for (read, tick) in cases {
+        let mut run = fill();
+        let live = TickRead::default().live(process(42, 40), measured(id, 3));
+        second_of(&mut run, &live, 1);
+
+        let second = second_of(&mut run, &read, tick);
+
+        assert_eq!(second.processes.len(), 1);
+        let row = &second.processes[0];
+        assert_eq!(row.identity.unique_id, 0);
+        assert_eq!(row.program, PROGRAM_UNREAD);
+        assert_nothing_known(row);
+    }
+}
+
 #[test]
 fn zero_cannot_name_a_verified_creation() {
     // Goal: the recording's unknown ID cannot identify a measured lifetime.
