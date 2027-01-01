@@ -7,9 +7,10 @@ use recording_files::level::Level;
 
 use super::{OpenFilesDecoded, Reader};
 
-/// How long a page keeps the files of a level it no longer draws, as those of a range left for
-/// another, counted at its reads. A user who compares two ranges comes back sooner, and one who
-/// comes back later waits for the files to be decoded again.
+/// How long a page keeps the files of the last range it left for another, counted at its reads. A
+/// user who compares two ranges comes back sooner, and one who comes back later waits for the files
+/// to be decoded again. It keeps no range left before that one, since going through them all would
+/// hold a few tens of megabytes of each.
 const LEFT_KEPT: Duration = Duration::from_secs(30);
 
 /// The readers of one page.
@@ -207,11 +208,13 @@ impl LevelCache {
         }
     }
 
-    fn lend(&mut self, now: SystemTime, drawn: bool) -> Self {
+    /// The level's cache for a read that begins at `now`, of a page that draws the level until then
+    /// where `drawn`, and keeps what it left before now for `kept`.
+    fn lend(&mut self, now: SystemTime, drawn: bool, kept: Duration) -> Self {
         let before = self.left.filter(|_| !self.read);
         let left = (!drawn).then(|| before.unwrap_or(now));
         // A clock set back says nothing of how long ago the page left the level.
-        let soon = |left| (now.duration_since(left)).is_ok_and(|away: Duration| away < LEFT_KEPT);
+        let soon = |left| left == now || now.duration_since(left).is_ok_and(|away| away < kept);
         let mut cache = self.cache.lend();
         if !left.is_none_or(soon) {
             cache.reader = None;
@@ -235,8 +238,16 @@ impl LevelCaches {
     }
 
     fn lend(&mut self, now: SystemTime, drawn: &[Level]) -> Self {
+        let drawn = Level::ALL.map(|level| drawn.contains(&level));
+        let range_left =
+            (self.0.iter().zip(drawn)).any(|(level, drawn)| level.left.is_none() && !drawn);
+        let kept = if range_left {
+            Duration::ZERO
+        } else {
+            LEFT_KEPT
+        };
         Self(std::array::from_fn(|index| {
-            self.0[index].lend(now, drawn.contains(&Level::ALL[index]))
+            self.0[index].lend(now, drawn[index], kept)
         }))
     }
 

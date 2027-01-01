@@ -40,6 +40,46 @@ fn a_page_keeps_the_files_of_a_range_it_left_for_half_a_minute() {
 }
 
 #[test]
+fn a_page_keeps_the_files_of_the_last_range_it_left_alone() {
+    // Goal: going through the ranges one after another holds no more than going back takes, since
+    // the files of a day alone are tens of megabytes.
+    // Method: read a range at three levels, draw each of them in turn, a second apart, and ask
+    // which are still held.
+    let path = recording_each_minute_sealed("page-readers-last", MINUTES);
+    let levels = [Level::Second, Level::TenSeconds, Level::Minute];
+    let mut readers = Readers::new();
+
+    for (second, level) in (0..).zip(levels) {
+        let now = wall_second(MORNING) + Duration::from_secs(second);
+        readers = readers.lend(now, &[level]);
+        range_read(readers.levels.get(level), &path);
+    }
+
+    let kept = levels.map(|level| readers.levels.keeps(level));
+    assert_eq!(kept, [false, true, true]);
+}
+
+#[test]
+fn a_range_left_stays_while_each_read_goes_through_another_level() {
+    // Goal: a range left for an old one is still there to come back to. The charts of an old range
+    // draw spans, and each read of it asks for its seconds first.
+    // Method: read a range at a level, draw another for three reads that each go through the
+    // seconds, and ask whether the first is held.
+    let path = recording_each_minute_sealed("page-readers-beside", MINUTES);
+    let mut readers = Readers::new();
+    readers = readers.lend(wall_second(MORNING), &[Level::Minute]);
+    range_read(readers.levels.get(Level::Minute), &path);
+
+    for second in 1..4 {
+        let now = wall_second(MORNING) + Duration::from_secs(second);
+        readers = readers.lend(now, &[Level::TenSeconds]);
+        range_read(readers.levels.get(Level::Second), &path);
+    }
+
+    assert!(readers.levels.keeps(Level::Minute));
+}
+
+#[test]
 fn a_page_that_reads_none_of_its_range_for_an_hour_keeps_its_files() {
     // Goal: the charts of a long range, which read it once in minutes, and those of a window that
     // was hidden find what was decoded for them.
