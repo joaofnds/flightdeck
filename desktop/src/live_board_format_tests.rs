@@ -74,7 +74,7 @@ fn a_reading_that_rounds_to_a_thousand_moves_to_the_next_unit() {
     assert_eq!(super::decimal_bytes(999.6), "1.0 GB");
     assert_eq!(super::decimal_bytes(999.4), "999 MB");
     let mebibytes = |count: f64| crate::live_board::binary_bytes(count * 1_048_576.0);
-    assert_eq!(mebibytes(999.6), "1.0 GB");
+    assert_eq!(mebibytes(999.6), "0.98 GB");
     assert_eq!(mebibytes(999.4), "999 MB");
 }
 

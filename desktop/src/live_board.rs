@@ -6,7 +6,7 @@ use std::sync::Arc;
 use gpui::{Bounds, FontFeatures, Pixels, SharedString, Size, point, px, size};
 use num_traits::ToPrimitive;
 
-use crate::live_board_format::{Format, decimal_bytes, number, two_digits, whole};
+use crate::live_board_format::{Format, decimal_bytes, two_digits, whole};
 use crate::live_projection::{BoardApp, TableList};
 
 /// The colors of a board. Color is for what was read, so the board itself takes none.
@@ -452,7 +452,7 @@ pub(crate) fn binary_bytes(bytes: f64) -> String {
     if megabytes < 999.5 {
         return format!("{} MB", whole(megabytes));
     }
-    format!("{} GB", number(megabytes / 1024.0))
+    Format::Gigabytes.reading(Some(megabytes / 1024.0))
 }
 
 /// A column of the table of Apps.
