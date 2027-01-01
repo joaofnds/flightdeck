@@ -46,11 +46,11 @@ collector's older code does not follow it yet.
 
 GitHub Actions runs the check on every push to `main` and every pull request, under the
 toolchain `.github/workflows/check.yml` names. Its check job runs `just check-root`, its
-desktop job `just check-desktop` and its descriptors job `just descriptor-check`, the three
-recipes `just check` runs, so a step added to any runs in CI and on your machine alike. `just
-check` runs the formatting and lint recipes of both workspaces before any test. `check-root`
-formats, lints and tests the root workspace through `fmt`, `clippy` and `test`. `check-desktop`
-does the same for the desktop workspace through the recipes named `desktop-`, and last runs
+desktop-lint job `just desktop-lint`, its desktop job `just check-desktop` and its descriptors
+job `just descriptor-check`, the four recipes `just check` runs, so a step added to any runs in
+CI and on your machine alike. `check-root` formats, lints and tests the root workspace through
+`fmt`, `clippy` and `test`. `desktop-lint` formats and lints the desktop workspace, and `just
+check` runs it first. `check-desktop` tests that workspace through `desktop-test`, and last runs
 `bundle-check`, which packages the app and compares the bundle's executables with the ones the
 build made. `descriptor-check` runs the trials of open file and socket histories. CI also runs
 `just test-recording-capacity` in its capacity job, which builds the recording's hour and day
@@ -58,7 +58,7 @@ files at the format's bounds, optimized. It is separate from `just check` and op
 So is `just agent-check`, which CI's desktop job runs, since it loads a test build's launch
 agent into launchd and shows its window, once in full screen.
 
-On `main`, CI aims to finish in under ten minutes. When all four jobs restore their exact
+On `main`, CI aims to finish in under ten minutes. When all five jobs restore their exact
 Rust cache keys, the check fails if more than 15 minutes elapse from the start of the run
 to the verdict. A missing or partial cache can require a full rebuild, so those runs keep
 the longer job limits. A partial rerun counts from the earliest attempt whose results

@@ -288,10 +288,22 @@ jobs:
       - *restore-desktop-cache
       - *install-just
       - run: just descriptor-check
+  desktop-lint:
+    runs-on: macos-26
+    # See the check job's limit.
+    timeout-minutes: 60
+    outputs: *build-timing
+    steps:
+      - *checkout
+      - *install-toolchain
+      - *keep-only-the-pinned-toolchain
+      - *restore-desktop-cache
+      - *install-just
+      - run: just desktop-lint
 
   verdict:
     if: github.event_name == 'push'
-    needs: [check, capacity, desktop, descriptors]
+    needs: [check, capacity, desktop, descriptors, desktop-lint]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions:

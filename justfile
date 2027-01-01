@@ -1,6 +1,6 @@
 # Recipes for working on Flightdeck, run from anywhere in the checkout. mise.toml pins the
-# tools they run. CI runs check-root, descriptor-check and check-desktop, so a step added to any
-# of them runs in CI and in just check alike.
+# tools they run. CI runs desktop-lint, check-root, descriptor-check and check-desktop, so a step
+# added to any of them runs in CI and in just check alike.
 
 # Arguments for the root workspace's test binaries, which CI sets on the command line to skip
 # the tests its runner lacks the hardware for: just test_arguments='--skip ::this_mac::' test
@@ -116,8 +116,8 @@ release level="patch":
     git tag "$next" && \
     echo "Tagged $next."
 
-# check-desktop comes after the root workspace's tests, so desktop-lint is named ahead of it, and
-# a formatting or lint failure of the desktop workspace ends the check before any test runs.
+# desktop-lint comes first, so a formatting or lint failure of the desktop workspace ends the check
+# before any test runs.
 # Run the CI check on this Mac, with no test skipped for lack of hardware.
 check: desktop-lint check-root descriptor-check check-desktop
 
@@ -126,12 +126,10 @@ check-root: fmt clippy test
 
 # The bundle-check comes last, after every other cargo run, so the bundle CI hands to a
 # release is the one whose executables it compared with the build's.
-# Check the desktop workspace and the bundle as CI's desktop job does.
-check-desktop identity="build": desktop-lint desktop-test (bundle-check identity)
+# Test the desktop workspace and check the bundle as CI's desktop job does.
+check-desktop identity="build": desktop-test (bundle-check identity)
 
-# check and check-desktop both name it, so the desktop workspace's formatting and lint recipes
-# are listed once.
-# Check the formatting of the desktop workspace and lint it.
+# Check the formatting of the desktop workspace and lint it, as CI's desktop-lint job does.
 desktop-lint: desktop-fmt desktop-clippy
 
 # Check the formatting of the root workspace.

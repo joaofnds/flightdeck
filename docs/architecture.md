@@ -428,7 +428,8 @@ measures a show, a range switch, a navigation and a hold.
 | What does a held second keep, and what lets it go? | [`live_hold.rs`](../desktop/src/live_hold.rs), [`live_files_hold_tests.rs`](../desktop/src/live_files_hold_tests.rs), [`live_hold_input_tests.rs`](../desktop/src/live_hold_input_tests.rs) |
 
 For development checks use the [contributor guide’s Check section](../CONTRIBUTING.md#check).
-The CI workflow runs `just check-root`, `just agent-check` and `just check-desktop`, and
-`just descriptor-check` and `just test-recording-capacity` each in a job of its own. The
+The CI workflow runs `just agent-check` and `just check-desktop` in one job, and
+`just check-root`, `just desktop-lint`, `just descriptor-check` and
+`just test-recording-capacity` each in a job of its own. The
 [native verification record](../desktop/LIVE.md) distinguishes automated checks
 from observations that still require an interactive Mac session.
