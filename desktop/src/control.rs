@@ -681,6 +681,7 @@ fn profile_range(
 ) -> Result<u64, String> {
     let range = range_word(words)?;
     profile_enabled(dashboard.read(cx))?;
+    range_shown(dashboard.read(cx))?;
 
     Ok(dashboard.update(cx, |dashboard, cx| {
         let before = dashboard.resume_begin_switch();
@@ -1038,10 +1039,6 @@ fn execute_time_menu(
     window: &mut Window,
     cx: &mut App,
 ) -> Result<Value, String> {
-    let page = dashboard.read(cx);
-    if matches!(word(words, 1)?, "menu" | "input") && !page.board_follows_range() {
-        return Err("this page has no time picker".into());
-    }
     match word(words, 1)? {
         "menu" if words.len() == 2 => {
             if !dashboard.read(cx).native.time_menu_open {
@@ -1065,6 +1062,7 @@ fn execute_time_menu(
         }
         "input" if words.len() > 2 => {
             use gpui::Focusable;
+            let page = dashboard.read(cx);
             let navigation = page
                 .native
                 .navigation
@@ -1097,6 +1095,7 @@ fn execute_range(
     if let Some(step) = step {
         return execute_move_in_time(step, dashboard, cx);
     }
+    range_shown(dashboard.read(cx))?;
     match asked {
         "menu" | "input" => return execute_time_menu(words, dashboard, window, cx),
         _ => {
@@ -1125,6 +1124,15 @@ fn execute_move_in_time(
     dashboard.update(cx, |page, cx| page.time_move(step, cx));
 
     Ok(Value::Null)
+}
+
+/// Refuses a range for a page that shows none, where a change of it would go unseen.
+fn range_shown(page: &LiveDashboard) -> Result<(), String> {
+    if page.board_follows_range() {
+        Ok(())
+    } else {
+        Err("this page has no time picker".into())
+    }
 }
 
 /// The seconds of the range `words` give in minutes, up to the longest a recording keeps.

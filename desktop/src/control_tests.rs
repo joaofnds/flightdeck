@@ -2003,7 +2003,7 @@ fn the_list_of_ranges_closes_and_refuses_hidden_or_oversized_input(cx: &mut Test
     // Goal: the list closes by Escape and by a second press, takes no line longer than its field,
     // and stands on no page without it.
     // Method: open the list by its control, send an oversized line, close it each way, then ask
-    // for it over the process search, over Settings and where nothing follows a range.
+    // for it and for a range over the process search, over Settings and where nothing follows one.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
     driver.draw_every_reading_to(172_799);
@@ -2028,8 +2028,10 @@ fn the_list_of_ranges_closes_and_refuses_hidden_or_oversized_input(cx: &mut Test
     }
     for without in ["process find", "settings", "navigate repeats-dashboard"] {
         driver.result(without);
-        let refused = driver.send("range menu").unwrap();
-        assert!(refused.contains("no time picker"), "{refused}");
+        for asked in ["range menu", "range 5"] {
+            let refused = driver.send(asked).unwrap();
+            assert!(refused.contains("no time picker"), "{asked}: {refused}");
+        }
     }
     // The last of them is a board, whose range nothing on it follows.
     let page = driver.result("page");
