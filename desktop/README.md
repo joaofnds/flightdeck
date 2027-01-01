@@ -323,13 +323,13 @@ App. It speaks of the range or of the second held, never of the one under the po
 
 What happened lists the stretches of the range in which something stood out, the newest first: an
 App that used a fifth of the processor or more, a processor over half busy for which no such App
-worked half of the time, a busy disk or network, memory that grew by 4 GB within five minutes, fans
-that spun up to 2,500 rpm or more, a memory or heat pressure macOS put over its calm level, and
-forty minutes or more at rest. A minute that was mostly not read ends a stretch. `page` answers
-under `happened` when each began, how long it lasted and what it was, or null where the page has no
-such module. `happened N` shows the stretch in place N of that list, from 0, in every graph, as a
-press on it does. Where the graphs average more than a minute it reads the minutes the page Keeps
-coming back reads, so a longer range leaves nothing out.
+worked half of the time, graphics over half busy, a busy disk or network, memory that grew by 4 GB
+within five minutes, fans that spun up to 2,500 rpm or more, a memory or heat pressure macOS put
+over its calm level, and forty minutes or more at rest. A minute that was mostly not read ends a
+stretch. `page` answers under `happened` when each began, how long it lasted and what it was, or
+null where the page has no such module. `happened N` shows the stretch in place N of that list, from
+0, in every graph, as a press on it does. Where the graphs average more than a minute it reads the
+minutes the page Keeps coming back reads, so a longer range leaves nothing out.
 
 Over that list it tells what is still going, while the charts follow the newest second: an App that
 kept four fifths of a core or more busy for six recorded hours or longer with no pause over five

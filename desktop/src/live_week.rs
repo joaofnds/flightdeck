@@ -379,6 +379,7 @@ impl Week {
         LinesOf {
             processor_apps: WeekApps(self, Did::Processor),
             processor: line(|hour| &hour.processor),
+            graphics: line(|hour| &hour.graphics),
             disk_apps: WeekApps(self, Did::Disk),
             disk: line(|hour| &hour.disk),
             received: line(|hour| &hour.received),

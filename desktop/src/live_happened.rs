@@ -73,6 +73,8 @@ pub(crate) struct LinesOf<Apps> {
     /// In percent of the whole processor, that of each App the graph draws apart.
     pub(crate) processor_apps: Apps,
     pub(crate) processor: Line,
+    /// In percent of the whole graphics, whichever App they worked for.
+    pub(crate) graphics: Line,
     /// In megabytes a second.
     pub(crate) disk_apps: Apps,
     pub(crate) disk: Line,
@@ -129,6 +131,13 @@ pub(crate) fn happened<Apps: AppReads>(
         busy.into_iter()
             .map(|seconds| processor_busy(lines, seconds)),
     );
+    for seconds in stretches(&lines.graphics.reads, range, HALF_BUSY) {
+        happenings.push(Happening {
+            title: "The graphics were busy".into(),
+            details: usual_and_most(&lines.graphics.reads, &seconds, Format::Percent),
+            seconds,
+        });
+    }
     for seconds in stretches(&lines.disk.reads, range, DISK_BUSY) {
         happenings.push(disk_busy(lines, seconds));
     }

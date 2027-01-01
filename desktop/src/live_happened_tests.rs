@@ -179,6 +179,26 @@ fn a_busy_processor_is_told_where_no_app_tells_of_it_alone() {
 }
 
 #[test]
+fn busy_graphics_are_told_and_no_app_is_named_for_them() {
+    // Goal: an hour of a game or a model does not read as one where nothing happened. Method: keep
+    // the graphics at 70% for five minutes, and beside it a processor that hardly works.
+    let lines = Lines {
+        graphics: line("Graphics", during(5..10, 70.0, 20.0)),
+        processor_apps: vec![line("Game", during(5..10, 6.0, 0.0))],
+        ..Lines::default()
+    };
+
+    assert_eq!(
+        happened(&lines, &HOUR),
+        [said(
+            minutes(5..10),
+            "The graphics were busy",
+            "70% on average"
+        )]
+    );
+}
+
+#[test]
 fn the_disk_names_an_app_only_where_it_moved_half_of_the_data() {
     // Goal: no App is blamed for what several did.
     // Method: 200 MB/s of which the biggest App moved all, then 150, then 90.

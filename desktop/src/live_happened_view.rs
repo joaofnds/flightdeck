@@ -26,10 +26,11 @@ use crate::live_happened::{Happening, Line, Lines, happened, length_text};
 pub(crate) const HAPPENED_TITLE: &str = "What happened";
 
 /// The charts it looks through.
-const CHARTS: [&str; 7] = [
+const CHARTS: [&str; 8] = [
     id::CPU,
     id::DISK,
     id::FANS,
+    id::GRAPHICS,
     id::MEMORY,
     id::NETWORK,
     id::STATES,
@@ -109,8 +110,16 @@ impl LiveDashboard {
             return Some(Vec::new());
         }
 
-        let [processor, disk, fans, memory, network, states, heat] =
-            CHARTS.map(|id| self.board_panel(id));
+        let [
+            processor,
+            disk,
+            fans,
+            graphics,
+            memory,
+            network,
+            states,
+            heat,
+        ] = CHARTS.map(|id| self.board_panel(id));
         let processor = processor?;
         let alone = processor.board.alone;
         let (processor_apps, processor) = stack_lines(processor);
@@ -125,6 +134,7 @@ impl LiveDashboard {
             processor_apps,
             // The rest of one App is no rest of the Mac.
             processor: if alone { Line::default() } else { processor },
+            graphics: line(graphics?, 0),
             disk_apps,
             disk,
             received: line(network, 0),
