@@ -244,7 +244,7 @@ impl LiveDashboard {
             return asked.map_or_else(
                 || "–".into(),
                 |asked| {
-                    let format = self.board_chart_format(panel);
+                    let format = self.board_format(&panel.id);
                     format.whole(Some(asked), Some(installed))
                 },
             );

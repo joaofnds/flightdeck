@@ -12,7 +12,7 @@ use crate::chart_axes::clock;
 use crate::charts;
 use crate::charts::facts::line_mean;
 use crate::data::Panel;
-use crate::live_board_format::{ChartFormat, Format};
+use crate::live_board_format::Format;
 use crate::live_graphs::{self, Dashboard, Graphs};
 use crate::live_minutes::{Asked, MinutesRead, MinutesReader};
 use crate::live_projection::StackRoom;
@@ -289,11 +289,7 @@ fn whole_said(panel: &Panel, value: Option<f32>) -> String {
     let Some(graph) = GRAPHS.graph(&panel.id) else {
         unreachable!("the popover shows no graph {}", panel.id);
     };
-    let format = ChartFormat {
-        format: graph.format(),
-        fine: false,
-    };
-    format.whole(value, panel.board.installed)
+    graph.format().whole(value, panel.board.installed)
 }
 
 #[cfg(test)]

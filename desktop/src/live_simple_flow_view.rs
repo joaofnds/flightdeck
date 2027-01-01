@@ -14,7 +14,7 @@ use recording_files::read::OwnerProcess;
 use super::super::board_view::{board_notice, module_heading};
 use crate::charts;
 use crate::live_board::{MODULE_PADDING, Module, Sort, ink};
-use crate::live_board_format::ChartFormat;
+use crate::live_board_format::Format;
 use crate::live_chart_view::edit_view::REMOVE_ROOM;
 use crate::live_controls::{Ground, Lit, NameCut, whole_parts};
 use crate::live_dashboard::LiveDashboard;
@@ -69,7 +69,7 @@ struct Split {
     inner: Inner,
     /// What they are the shares of.
     whole: Option<f32>,
-    format: ChartFormat,
+    format: Format,
     /// What a Mac at work uses of it, under which the bands thin out.
     calm: f32,
 }
@@ -206,7 +206,7 @@ impl LiveDashboard {
     fn flow_labels(
         &self,
         (part, by): (Part, FlowBy),
-        (bands, format): (&[Band], ChartFormat),
+        (bands, format): (&[Band], Format),
         reaches: Reaches,
         cx: &Context<Self>,
     ) -> Vec<Div> {
@@ -239,7 +239,7 @@ impl LiveDashboard {
     fn flow_program(
         &self,
         part: Part,
-        (band, format): (&Band, ChartFormat),
+        (band, format): (&Band, Format),
         cx: &Context<Self>,
     ) -> AnyElement {
         let name = &band.share.name;
@@ -271,13 +271,6 @@ impl LiveDashboard {
             None => Some("No readings"),
             // An App singled out may have used none of the part.
             Some(_) => bands.is_empty().then_some("None used"),
-        }
-    }
-
-    fn flow_format(&self, part: Part) -> ChartFormat {
-        ChartFormat {
-            format: format_of(part),
-            fine: self.flow_singled(part),
         }
     }
 
@@ -362,7 +355,7 @@ impl LiveDashboard {
             shares,
             inner,
             whole: lines.last().and_then(|line| line.value),
-            format: self.flow_format(part),
+            format: format_of(part),
             calm,
         }
     }
@@ -551,7 +544,7 @@ fn flow_button(id: String, label: &'static str) -> Stateful<Div> {
 }
 
 /// An App's name and reading beside the end of its band.
-fn flow_name(band: &Band, format: ChartFormat) -> Div {
+fn flow_name(band: &Band, format: Format) -> Div {
     let reading = format.reading(Some(band.share.value));
     let selector = format!("flow:{}:{reading}", band.share.name);
     let (name_ink, reading_ink) = if within(band) {

@@ -254,7 +254,7 @@ fn a_held_memory_reading_in_a_partial_span_names_the_app(cx: &mut TestAppContext
             .unwrap();
         assert_eq!(page.chart_inspection_index(panel), None);
         let (_, reading) = page.chart_accessibility_reading(panel);
-        assert!(reading.contains("Steady 0.5;"), "{reading}");
+        assert!(reading.contains("Steady 0.50;"), "{reading}");
     });
     close_dashboard_window(&mut context, &page);
 }

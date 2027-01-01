@@ -1,10 +1,7 @@
 use super::AskedText;
-use crate::live_board_format::{ChartFormat, Format};
+use crate::live_board_format::Format;
 
-const GIGABYTES: ChartFormat = ChartFormat {
-    format: Format::Gigabytes,
-    fine: false,
-};
+const GIGABYTES: Format = Format::Gigabytes;
 
 #[test]
 fn the_numbers_of_the_heading_add_up_as_they_are_said() {

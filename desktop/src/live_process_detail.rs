@@ -21,7 +21,7 @@ use crate::chart_axes::{clock_dated, interval_dated, stretch_text};
 use crate::charts::{BLUE, FOCUS_RING, ORANGE};
 use crate::live_board::{GAP, PAGE_PADDING, ink};
 use crate::live_board_bar::{clock_on_day, today_or};
-use crate::live_board_format::{Format, decimal_bytes, hundredths};
+use crate::live_board_format::{Format, decimal_bytes, two_digits};
 use crate::live_controls::{Ground, Lit, NameCut, action, surface};
 use crate::live_dashboards::Shipped;
 use crate::live_graphs::LEVELS_UNNAMED;
@@ -894,7 +894,7 @@ fn process_summary_used(detail: &Detail) -> [Div; 3] {
 /// The power the process drew, as the table of Apps gives it, none where no energy was read.
 fn process_summary_power(detail: &Detail) -> Option<String> {
     let watts = detail.observed.energy.watts()?.to_f32()?;
-    Some(format!("{} W", hundredths(watts)))
+    Some(format!("{} W", two_digits(watts)))
 }
 
 /// The bytes the process read from disk and those it wrote there, none where no change was read.

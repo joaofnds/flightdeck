@@ -81,7 +81,7 @@ fn a_tooltip_over_a_long_range_still_names_the_highest_reading(cx: &mut TestAppC
 
     let selector = SELECTOR.get_or_init(|| {
         let time = crate::chart_axes::clock(first + 33, true);
-        format!("chart-tooltip-highest:board-power:Whole Mac reached 20.0 at {time}")
+        format!("chart-tooltip-highest:board-power:Whole Mac reached 20 at {time}")
     });
     assert!(
         driver.context.debug_bounds(selector).is_some(),
@@ -98,8 +98,8 @@ fn chart_data_opens_the_visible_series_statistics_and_closes(cx: &mut TestAppCon
     harness.driver.click("board-title:board-power");
 
     let cells = [
-        "chart-data:Whole Mac:Average:49.0",
-        "chart-data:Whole Mac:Highest:90.0",
+        "chart-data:Whole Mac:Average:49",
+        "chart-data:Whole Mac:Highest:90",
         "chart-data:Whole Mac:Readings:2 of 3",
     ]
     .map(|cell| harness.driver.reading_is_visible(cell));

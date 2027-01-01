@@ -275,7 +275,7 @@ fn memory_reads_what_the_mac_has_in_use_where_the_apps_are_charged_for_more() {
         (memory["reading"].clone(), highest(&page, "Whole Mac"))
     });
 
-    let expected = (json!("2.0 GB"), (json!("3.00"), json!(MAC_BUSIEST)));
+    let expected = (json!("2.0 GB"), (json!("3.0"), json!(MAC_BUSIEST)));
     assert_eq!(read, [expected.clone(), expected.clone(), expected]);
 }
 
@@ -305,15 +305,15 @@ fn a_graph_of_apps_tells_the_small_ones_apart() {
     let page = result(&mut pages, "page");
 
     let rows = [
-        "Rest of the Mac 1.78",
-        "Whole Mac 2.00",
+        "Rest of the Mac 1.8",
+        "Whole Mac 2.0",
         "Alpha 0.13",
         "Beta 0.09",
         "Other apps 0",
     ];
     assert_eq!(card, json!(rows));
     let table = ["Whole Mac", "Alpha", "Beta"].map(|app| highest(&page, app).0);
-    assert_eq!(table, [json!("2.00"), json!("0.13"), json!("0.09")]);
+    assert_eq!(table, [json!("2.0"), json!("0.13"), json!("0.09")]);
 }
 
 #[test]

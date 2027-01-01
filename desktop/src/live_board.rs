@@ -6,7 +6,7 @@ use std::sync::Arc;
 use gpui::{Bounds, FontFeatures, Pixels, SharedString, Size, point, px, size};
 use num_traits::ToPrimitive;
 
-use crate::live_board_format::{Format, decimal_bytes, hundredths, number, whole};
+use crate::live_board_format::{Format, decimal_bytes, number, two_digits, whole};
 use crate::live_projection::{BoardApp, TableList};
 
 /// The colors of a board. Color is for what was read, so the board itself takes none.
@@ -552,7 +552,7 @@ impl Column {
             Self::Processor => Format::Percent.reading(Some(small)),
             Self::Memory => binary_bytes(value),
             Self::Disk => decimal_bytes(small / 1e6),
-            Self::Power => format!("{} W", hundredths(small)),
+            Self::Power => format!("{} W", two_digits(small)),
             Self::Processes if value < 0.95 => "<1".into(),
             Self::Processes => whole(small),
             // Its digits name the process, so nothing groups or rounds them.

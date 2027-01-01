@@ -8,7 +8,7 @@ use num_traits::ToPrimitive;
 use super::{BUTTON_PADDING, BY_HEIGHT, BY_TOP, Split, flow_button, flow_name};
 use crate::charts;
 use crate::live_board::{MODULE_PADDING, ink};
-use crate::live_board_format::ChartFormat;
+use crate::live_board_format::Format;
 use crate::live_controls::{Ground, Lit};
 use crate::live_dashboard::{LOADING, LiveDashboard};
 use crate::live_let_go::STARTERS_LET_GO;
@@ -86,15 +86,11 @@ impl LiveDashboard {
             shares: Vec::new(),
             inner: Inner::default(),
             whole,
-            format: ChartFormat {
-                format: format_of(part),
-                fine: false,
-            },
+            format: format_of(part),
             calm: part.calm(),
         };
         if let Some(singled) = singled {
             split.whole = used(part, &singled.app).to_f32();
-            split.format.fine = true;
             split.calm = 0.0;
         }
         let (Some(starters), Some(table), Some(whole_mac)) =
@@ -150,7 +146,7 @@ impl LiveDashboard {
     pub(super) fn flow_started(
         &self,
         part: Part,
-        (band, format): (&Band, ChartFormat),
+        (band, format): (&Band, Format),
         cx: &Context<Self>,
     ) -> AnyElement {
         let name = &band.share.name;

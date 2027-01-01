@@ -7,7 +7,7 @@ use super::{BOARD_TEXT_SIZE, keyed};
 use crate::charts::{self, Scale};
 use crate::data::Panel;
 use crate::live_board::{Keyed, ink, text_width};
-use crate::live_board_format::ChartFormat;
+use crate::live_board_format::Format;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_plot::Look;
 
@@ -36,11 +36,7 @@ pub(super) struct AskedText {
 impl AskedText {
     /// What `value` says where the Mac has `installed`, taken `when`, which is empty where the
     /// graph does not say.
-    pub(super) fn of(
-        format: ChartFormat,
-        (value, installed): (f32, f32),
-        when: Option<&str>,
-    ) -> Self {
+    pub(super) fn of(format: Format, (value, installed): (f32, f32), when: Option<&str>) -> Self {
         let reading = format.reading(Some(value));
         let asked = match when {
             Some(when) => format!("{reading} asked for {when}"),
@@ -48,7 +44,7 @@ impl AskedText {
         };
         // From the reading as it is said, so that the three numbers add up.
         let more = value.round() - installed;
-        let more = (more >= 1.0).then(|| format.format.limit(more));
+        let more = (more >= 1.0).then(|| format.limit(more));
         Self {
             asked,
             more: more.map(|more| format!("{more} more than fits")),
@@ -107,7 +103,7 @@ impl LiveDashboard {
         }
         let scale = self.plots.scale(&panel.id)?;
         let installed = panel.board.installed_within(scale)?;
-        let format = self.board_chart_format(panel);
+        let format = self.board_format(&panel.id);
         Some(installed_mark((panel, format), (installed, scale), plot))
     }
 
@@ -134,7 +130,7 @@ impl LiveDashboard {
             _ => return None,
         };
         let when = self.board_large(&panel.id).then(|| self.board_when());
-        let format = self.board_chart_format(panel);
+        let format = self.board_format(&panel.id);
         Some(AskedText::of(format, (asked, installed), when.as_deref()))
     }
 }
@@ -142,12 +138,12 @@ impl LiveDashboard {
 /// The dashes at all the Mac has, `installed`, with their name, over a plot that lies at `plot` in
 /// the box they are drawn in and whose axis is `scale`.
 fn installed_mark(
-    (panel, format): (&Panel, ChartFormat),
+    (panel, format): (&Panel, Format),
     (installed, scale): (f32, Scale),
     plot: Bounds<Pixels>,
 ) -> Div {
     let line = plot.top() + plot.size.height * (1.0 - scale.fraction(installed));
-    let label = format!("All {}", format.format.limit(installed));
+    let label = format!("All {}", format.limit(installed));
     let above = line - plot.top() >= px(LABEL_HEIGHT);
     let top = if above {
         line - px(LABEL_HEIGHT)

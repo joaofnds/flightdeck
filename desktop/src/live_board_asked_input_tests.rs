@@ -86,7 +86,7 @@ fn a_mac_whose_programs_gave_back_what_passed_it_says_what_is_in_use(cx: &mut Te
     board.point_at("board-memory-plot", MORNING + 5);
 
     assert!(board.shows("board-reading:board-memory:40 of 48 GB"));
-    assert!(board.shows("chart-tooltip-row:board-memory:Whole Mac:40.0"));
+    assert!(board.shows("chart-tooltip-row:board-memory:Whole Mac:40"));
     board.close();
 }
 
@@ -123,8 +123,8 @@ fn the_card_of_a_mac_asked_for_too_much_ends_at_what_was_asked_for(cx: &mut Test
 
     board.point_at("board-memory-plot", MORNING + 3);
 
-    assert!(board.shows("chart-tooltip-row:board-memory:Surge:40.0"));
-    assert!(board.shows("chart-tooltip-row:board-memory:Steady:10.0"));
-    assert!(board.shows("chart-tooltip-row:board-memory:Asked for:50.0"));
+    assert!(board.shows("chart-tooltip-row:board-memory:Surge:40"));
+    assert!(board.shows("chart-tooltip-row:board-memory:Steady:10"));
+    assert!(board.shows("chart-tooltip-row:board-memory:Asked for:50"));
     board.close();
 }

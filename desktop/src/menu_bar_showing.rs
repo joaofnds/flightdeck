@@ -2,7 +2,7 @@
 use num_traits::ToPrimitive;
 use recording_files::lines::Line;
 
-use crate::live_board_format::{ChartFormat, Format, bit_rate, whole};
+use crate::live_board_format::{Format, bit_rate, whole};
 use crate::live_graph_readings::line_units;
 use crate::menu_bar_choice::reading::Figure;
 use crate::menu_bar_choice::{Form, Reading, ReadingChoice};
@@ -190,13 +190,7 @@ fn total(reading: Reading, recent: &Recent) -> Option<f32> {
 fn says(choice: &ReadingChoice, recent: &Recent) -> Option<String> {
     let reading = choice.reading;
     let first = || mean(reading.lines()[0], recent);
-    let of = |format, value, all: Option<f32>| {
-        let format = ChartFormat {
-            format,
-            fine: false,
-        };
-        format.whole(Some(value), all)
-    };
+    let of = |format: Format, value, all| format.whole(Some(value), all);
     Some(match reading {
         Reading::Memory => of(Format::Gigabytes, first()?, mean(Line::MemoryTotal, recent)),
         Reading::Processor | Reading::Graphics | Reading::Battery => {

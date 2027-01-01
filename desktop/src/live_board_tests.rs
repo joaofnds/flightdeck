@@ -224,7 +224,7 @@ fn a_small_reading_never_reads_as_a_zero() {
     // Goal: work too small for the decimals shown still shows as work.
     // Method: read the smallest readings of each kind of number.
     assert_eq!(Format::Percent.short(Some(0.004)), "<0.01%");
-    assert_eq!(Format::Watts.short(Some(0.004)), "<0.1");
+    assert_eq!(Format::Watts.short(Some(0.004)), "<0.01");
     assert_eq!(Format::Rate.reading(Some(0.000_2)), "1 KB/s");
     assert_eq!(Format::Events.reading(Some(0.2)), "<1/s");
     assert_eq!(Column::Processor.reading(&app("a", Some(0.004))), "<0.01%");

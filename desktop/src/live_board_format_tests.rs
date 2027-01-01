@@ -1,4 +1,4 @@
-use super::{ChartFormat, Format, limit_label};
+use super::{Format, limit_label};
 use crate::charts::Scale;
 use crate::data::Panel;
 
@@ -79,16 +79,13 @@ fn a_reading_that_rounds_to_a_thousand_moves_to_the_next_unit() {
 }
 
 #[test]
-fn a_column_says_a_shared_unit_once_and_lines_its_decimals_up() {
-    // Goal: a column of readings in one unit says it over them, and each keeps its tenth so the
-    // decimals stand in line, while a unit that goes with the size of the reading stays beside it.
-    // Method: read small and large values of a format of either kind, and a missing one.
-    let watts = |value| Format::Watts.in_column(value);
-
+fn a_column_says_a_shared_unit_once() {
+    // Goal: a column of readings in one unit says it over them, while a unit that goes with the
+    // size of the reading stays beside it.
+    // Method: read a format of either kind, and a missing reading.
     assert_eq!(Format::Watts.column_unit(), Some("W"));
-    assert_eq!([watts(Some(8.27)), watts(Some(11.0))], ["8.3", "11.0"]);
-    assert_eq!([watts(Some(0.0)), watts(Some(0.01))], ["0", "<0.1"]);
-    assert_eq!(watts(None), "No reading");
+    assert_eq!(Format::Watts.in_column(Some(8.27)), "8.3");
+    assert_eq!(Format::Watts.in_column(None), "No reading");
     assert_eq!(Format::Rate.column_unit(), None);
     assert_eq!(Format::Rate.in_column(Some(0.5)), "500 KB/s");
 }
@@ -137,19 +134,32 @@ fn a_fact_tells_memory_not_used_from_memory_not_read() {
 }
 
 #[test]
-fn a_chart_of_one_app_keeps_the_hundredths_of_what_it_did() {
-    // Goal: the graph of an App reads as its row of the table does, where most Apps would all read
-    // less than a tenth.
-    // Method: read what a small App used in each format whose readings the table gives hundredths.
-    let said = |format, fine, value| ChartFormat { format, fine }.reading(value);
-    let small = Some(0.034);
+fn a_reading_has_the_same_number_wherever_it_is_said() {
+    // Goal: nobody reads 2.9 in a graph's key and 2.94 on its card, or sees small Apps all read a
+    // tenth in one place and apart in the next.
+    // Method: say the power of an App, small to large, in each place that gives it.
+    for (watts, number) in [
+        (0.0, "0"),
+        (0.004, "<0.01"),
+        (0.005, "<0.01"),
+        (0.034, "0.03"),
+        (0.32, "0.32"),
+        (2.94, "2.9"),
+        (11.4, "11"),
+    ] {
+        let value = Some(watts);
+        let with_unit = format!("{number} W");
 
-    assert_eq!(said(Format::Watts, false, small), "<0.1 W");
-    assert_eq!(said(Format::Watts, true, small), "0.03 W");
-    assert_eq!(said(Format::Percent, true, small), "0.03%");
-    assert_eq!(said(Format::Gigabytes, true, Some(0.32)), "0.32 GB");
-    assert_eq!(said(Format::Rate, true, small), "34 KB/s");
-    assert_eq!(said(Format::Percent, true, None), "No reading");
+        assert_eq!(Format::Watts.short(value), number);
+        assert_eq!(Format::Watts.in_column(value), number);
+        assert_eq!(Format::Watts.reading(value), with_unit);
+        assert_eq!(Format::Watts.whole(value, None), with_unit);
+    }
+    assert_eq!(Format::Gigabytes.in_column(Some(0.129)), "0.13");
+    assert_eq!(
+        Format::Gigabytes.whole(Some(0.129), Some(48.0)),
+        "0.13 of 48 GB"
+    );
 }
 
 #[test]

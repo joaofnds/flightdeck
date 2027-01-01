@@ -28,7 +28,7 @@ use crate::live_board::{
     frame, ink, tall, text_width,
 };
 use crate::live_board_bar::{board_span_text, clock_on_day, today_or};
-use crate::live_board_format::{ChartFormat, Format, limit_label};
+use crate::live_board_format::{Format, limit_label};
 use crate::live_controls::{Ground, Lit};
 use crate::live_dashboard::{LOADING, LiveDashboard, Wanted};
 use crate::live_dashboards::Shipped;
@@ -309,22 +309,6 @@ impl LiveDashboard {
     /// How the graph `id` gives its readings.
     pub(super) fn board_format(&self, id: &str) -> Format {
         self.board_graph(id).format()
-    }
-
-    /// How `panel` says its readings.
-    pub(super) fn board_chart_format(&self, panel: &Panel) -> ChartFormat {
-        ChartFormat {
-            format: self.board_format(&panel.id),
-            fine: panel.board.alone,
-        }
-    }
-
-    /// How the card and the Data table of `panel` say them, a row for each of its lines.
-    pub(super) fn board_row_format(&self, panel: &Panel) -> ChartFormat {
-        ChartFormat {
-            format: self.board_format(&panel.id),
-            fine: panel.board.alone || panel.board.owners.count > 0,
-        }
     }
 
     fn board_graph(&self, id: &str) -> &Graph {
@@ -670,7 +654,7 @@ impl LiveDashboard {
     }
 
     fn board_chart_text(&self, panel: &Panel, index: Option<usize>) -> ChartText {
-        let format = self.board_chart_format(panel);
+        let format = self.board_format(&panel.id);
         let keyed = keyed(panel);
         let awaits = self.board_awaits(&panel.id);
         let goes_on = self.board_goes_on();
@@ -759,7 +743,7 @@ impl LiveDashboard {
     /// The one reading beside the title of `panel` at its point `index`, none where each of its
     /// lines has its own.
     fn board_chart_text_reading(&self, panel: &Panel, index: Option<usize>) -> Option<String> {
-        let format = self.board_chart_format(panel);
+        let format = self.board_format(&panel.id);
         let value = |line| self.board_value(panel, line, index);
         let let_go = self.board_let_go(&panel.id);
         if panel.lines.is_empty() || (let_go && self.board_unread(panel)) {
@@ -865,7 +849,7 @@ impl LiveDashboard {
     /// The reading of the whole Mac or of the one singled out, against all the Mac has where that
     /// has an end.
     fn board_whole(&self, panel: &Panel, value: Option<f32>) -> String {
-        let format = self.board_chart_format(panel);
+        let format = self.board_format(&panel.id);
         let reading = format.whole(value, panel.board.installed);
         if value.is_none() {
             return reading;
@@ -1006,7 +990,7 @@ impl LiveDashboard {
         (index, second): (Option<usize>, u64),
         cx: &gpui::App,
     ) -> Vec<TooltipRow> {
-        let format = self.board_row_format(panel);
+        let format = self.board_format(&panel.id);
         let listed = self.board_tooltip_listed((panel, plot), index, cx);
         // Where a stack ends at what its layers add up to, so does the row of its end.
         let read = |line: usize| self.chart_line_shown(panel, line, index).0;
@@ -1255,7 +1239,7 @@ impl LiveDashboard {
         let line = tooltip_line(panel)?;
         let name = &panel.lines.get(line)?.name;
         let width = self.plots.last_width(&panel.id)?;
-        let format = self.board_row_format(panel);
+        let format = self.board_format(&panel.id);
         if panel.board.condense == Condense::BusiestStretch
             && let Some(seconds) = condense::stretch_seconds(panel, width)
         {

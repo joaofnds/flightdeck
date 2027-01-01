@@ -6,7 +6,7 @@ use num_traits::ToPrimitive;
 use crate::chart_axes::clock;
 use crate::charts::facts::{LineFacts, seconds_f32, share};
 use crate::live_board::{COLUMNS, Column, Module, Placed, ROW_PITCH, place};
-use crate::live_board_format::{ChartFormat, Format, decimal_bytes};
+use crate::live_board_format::{Format, decimal_bytes};
 use crate::live_board_ids as id;
 use crate::live_graphs::shipped;
 use crate::live_projection::MAIN_PROGRAM;
@@ -794,7 +794,7 @@ fn missed(readings: &Readings, line: &Heard) -> Option<String> {
 
 /// What the whole Mac or the App singled out used, beside the title of the module that splits it,
 /// and when.
-pub(crate) fn flow_note(format: ChartFormat, whole: Option<f32>, when: &When) -> [String; 2] {
+pub(crate) fn flow_note(format: Format, whole: Option<f32>, when: &When) -> [String; 2] {
     let Some(whole) = whole else {
         return Default::default();
     };

@@ -12,7 +12,7 @@ use crate::chart_axes::{TimeWindow, clock_dated};
 use crate::data::{Line, LineExtremes, NamedReading, Panel, Peak};
 use crate::live_board::{Keyed, MODULE_RADIUS, digits_even, ink};
 use crate::live_board_bar::today_or;
-use crate::live_board_format::{ChartFormat, grouped, reads_little};
+use crate::live_board_format::{Format, grouped, reads_little};
 use crate::live_board_table::rows_fade;
 use crate::live_controls::{Ground, Lit, NameCut, action};
 use crate::live_dashboard::LiveDashboard;
@@ -42,7 +42,7 @@ pub(crate) struct ChartInspector {
 impl ChartInspector {
     /// Puts the rows of `panel`, the chart the table reads over `range` in `format`, in order, but
     /// those the pointer keeps where they are.
-    fn arrange(&mut self, (panel, format): (&Panel, ChartFormat), range: Range) {
+    fn arrange(&mut self, (panel, format): (&Panel, Format), range: Range) {
         self.still.settle(Instant::now(), range);
         self.lines = chart_data_lines((panel, format), &self.summaries, &self.still);
         let lines = self.lines.iter().map(|&line| &panel.lines[line]);
@@ -187,7 +187,7 @@ impl LiveDashboard {
             scroll,
             close_stop,
         };
-        let format = self.board_row_format(panel);
+        let format = self.board_format(&panel.id);
         inspector.arrange((panel, format), self.displayed_range());
         self.chart_inspector = Some(inspector);
         cx.notify();
@@ -248,7 +248,7 @@ impl LiveDashboard {
         let inspector = self.chart_inspector.take();
         self.chart_inspector = inspector.and_then(|mut inspector| {
             let panel = chart_inspector_panel(&self.panels, &inspector.panel_id)?;
-            let format = self.board_row_format(panel);
+            let format = self.board_format(&panel.id);
             inspector.arrange((panel, format), self.displayed_range());
             Some(inspector)
         });
@@ -670,7 +670,7 @@ impl LiveDashboard {
 
     /// What the table of `panel` says, a row for each of its lines.
     fn chart_inspector_rows(&self, panel: &Panel, inspector: &ChartInspector) -> Vec<ChartDataRow> {
-        let format = self.board_row_format(panel);
+        let format = self.board_format(&panel.id);
         let index = self.chart_inspection_index(panel);
         // A reading on its way has nothing said of it.
         let left_out = self.chart_inspector_left_out();
@@ -735,7 +735,7 @@ impl LiveDashboard {
     /// What `line` of `panel` reads at its point `index`, each with its unit.
     #[cfg(feature = "automation")]
     pub(crate) fn chart_point_reading(&self, panel: &Panel, line: usize, index: usize) -> String {
-        let format = self.board_chart_format(panel);
+        let format = self.board_format(&panel.id);
         let index = Some(index);
         let partial = chart_line_incomplete(panel, line, index);
         let say = |value| line_state(panel, line, value).unwrap_or_else(|| format.reading(value));
@@ -811,7 +811,7 @@ fn chart_data_gap_note(summaries: &[SampleSummary]) -> Option<String> {
 /// first but where `still` keeps them, and what no App of them accounts for, and those of any other
 /// chart as its key names them.
 fn chart_data_lines(
-    (panel, format): (&Panel, ChartFormat),
+    (panel, format): (&Panel, Format),
     summaries: &[SampleSummary],
     still: &Still<Range, String>,
 ) -> Vec<usize> {
@@ -839,7 +839,7 @@ fn chart_data_key(line: &Line) -> &String {
 /// What the Data table's row of `line` of `panel` says, beside what its selected second reads.
 /// The mean of a state's number is no state, so a chart of states gives none.
 fn chart_data_cells(
-    (panel, line, format): (&Panel, usize, ChartFormat),
+    (panel, line, format): (&Panel, usize, Format),
     selected: String,
     (summary, left_out): (&SampleSummary, Option<HighestLeftOut>),
 ) -> [String; 6] {
@@ -876,7 +876,7 @@ fn chart_data_cells(
 
 /// What `line` of `panel` reads at `value`, a sum of only some of its parts where `partial`.
 fn chart_data_reading(
-    (panel, line, format): (&Panel, usize, ChartFormat),
+    (panel, line, format): (&Panel, usize, Format),
     value: Option<f32>,
     partial: bool,
 ) -> String {
@@ -1150,7 +1150,7 @@ mod tests {
     use crate::chart_axes::{TimeWindow, clock, clock_dated, other_day};
     use crate::data::{LineReach, Panel, Peak};
     use crate::live_board_bar::today_or;
-    use crate::live_board_format::{ChartFormat, Format};
+    use crate::live_board_format::Format;
     use crate::live_still::Still;
 
     use super::{
@@ -1205,14 +1205,6 @@ mod tests {
         panel
     }
 
-    /// How a graph of the whole Mac says readings in `format`.
-    fn of_the_mac(format: Format) -> ChartFormat {
-        ChartFormat {
-            format,
-            fine: false,
-        }
-    }
-
     #[test]
     fn a_partial_zero_reads_as_at_least_that_much_and_counts_in_its_row() {
         // Goal: a zero from only some contributors is distinguishable from measured inactivity.
@@ -1222,7 +1214,7 @@ mod tests {
 
         let summaries = chart_summaries(&panel, panel.window);
         let cells = chart_data_cells(
-            (&panel, 0, of_the_mac(Format::Percent)),
+            (&panel, 0, Format::Percent),
             String::new(),
             (&summaries[0], None),
         );
@@ -1259,15 +1251,11 @@ mod tests {
         panel.board.owners.count = 3;
 
         let summaries = chart_summaries(&panel, panel.window);
-        let bun = (&panel, 0, of_the_mac(Format::Percent));
+        let bun = (&panel, 0, Format::Percent);
         let cells = chart_data_cells(bun, String::new(), (&summaries[0], None));
 
         assert_eq!(
-            chart_data_lines(
-                (&panel, of_the_mac(Format::Percent)),
-                &summaries,
-                &Still::default()
-            ),
+            chart_data_lines((&panel, Format::Percent), &summaries, &Still::default()),
             [3, 0, 2]
         );
         assert_eq!(cells[2], "20%");
@@ -1312,7 +1300,7 @@ mod tests {
         let summaries = chart_summaries(&panel, panel.window);
 
         let names = |still: &Still<_, _>| {
-            let of = (&panel, of_the_mac(Format::Percent));
+            let of = (&panel, Format::Percent);
             let lines = chart_data_lines(of, &summaries, still).into_iter();
             let names: Vec<&str> = lines.map(|line| &*panel.lines[line].name).collect();
             names.join(", ")
@@ -1356,13 +1344,12 @@ mod tests {
         // Goal: no reading is "at least less than" something. Method: read a small value whole and
         // as a total of only some of its parts, and one large enough to show.
         let panel = clocked_panel(1000, &[Some(0.0)]);
-        let reading = |value, partial| {
-            chart_data_reading((&panel, 0, of_the_mac(Format::Watts)), Some(value), partial)
-        };
+        let reading =
+            |value, partial| chart_data_reading((&panel, 0, Format::Watts), Some(value), partial);
 
-        assert_eq!(reading(0.02, false), "<0.1");
-        assert_eq!(reading(0.02, true), "≥ 0");
-        assert_eq!(reading(0.2, true), "≥ 0.2");
+        assert_eq!(reading(0.002, false), "<0.01");
+        assert_eq!(reading(0.002, true), "≥ 0");
+        assert_eq!(reading(0.2, true), "≥ 0.20");
     }
 
     #[test]
@@ -1374,7 +1361,7 @@ mod tests {
 
         let summaries = chart_summaries(&panel, panel.window);
         let cells = chart_data_cells(
-            (&panel, 0, of_the_mac(Format::Percent)),
+            (&panel, 0, Format::Percent),
             String::new(),
             (&summaries[0], None),
         );
@@ -1394,7 +1381,7 @@ mod tests {
         let summaries = chart_summaries(&panel, REACHING_VIEW);
 
         let cells = chart_data_cells(
-            (&panel, 0, of_the_mac(Format::Percent)),
+            (&panel, 0, Format::Percent),
             String::new(),
             (&summaries[0], None),
         );
@@ -1465,7 +1452,7 @@ mod tests {
         unread.lines[0].values.fill(None);
         let highest_of = |panel: &Panel, left_out| {
             let summaries = chart_summaries(panel, REACHING_VIEW);
-            let of = (panel, 0, of_the_mac(Format::Percent));
+            let of = (panel, 0, Format::Percent);
             chart_data_cells(of, String::new(), (&summaries[0], left_out))[3].clone()
         };
 

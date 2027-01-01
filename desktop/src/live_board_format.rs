@@ -115,11 +115,11 @@ impl Format {
         };
         match self {
             Self::Swap if value == 0.0 => "None used".into(),
-            Self::Gigabytes | Self::Swap => format!("{} GB", number(value)),
+            Self::Gigabytes | Self::Swap => format!("{} GB", two_digits(value)),
             Self::Megabytes => format!("{} MB", number(value)),
             Self::Rate => rate(value),
-            Self::Watts => format!("{} W", number(value)),
-            Self::Percent => format!("{}%", percent(value)),
+            Self::Watts => format!("{} W", two_digits(value)),
+            Self::Percent => format!("{}%", two_digits(value)),
             Self::Degrees => format!("{} °C", whole(value)),
             Self::Clock => format!("{value:.1} GHz"),
             Self::Fans if value == 0.0 => "Off".into(),
@@ -146,12 +146,20 @@ impl Format {
         }
     }
 
-    /// The reading in a column under its `column_unit`, to a tenth at any size, so the decimals
-    /// stand in line.
+    /// The reading in a column under its `column_unit`.
     pub(crate) fn in_column(self, value: Option<f32>) -> String {
-        match (self.column_unit(), value) {
-            (Some(_), Some(value)) => tenths(value),
-            _ => self.reading(value),
+        if value.is_some() && self.column_unit().is_some() {
+            self.short(value)
+        } else {
+            self.reading(value)
+        }
+    }
+
+    /// As `reading`, against all the Mac has of it, `installed`, where that has an end.
+    pub(crate) fn whole(self, value: Option<f32>, installed: Option<f32>) -> String {
+        match installed.filter(|_| value.is_some()) {
+            Some(installed) => format!("{} of {}", self.short(value), self.limit(installed)),
+            None => self.reading(value),
         }
     }
 
@@ -170,7 +178,7 @@ impl Format {
             return "–".into();
         };
         match self {
-            Self::Gigabytes | Self::Watts => number(value),
+            Self::Gigabytes | Self::Watts => two_digits(value),
             Self::Degrees => format!("{}°", whole(value)),
             Self::Clock => format!("{value:.1}"),
             _ => self.reading(Some(value)),
@@ -238,53 +246,6 @@ pub(crate) fn limit_label(panel: &Panel, format: Format, scale: Scale, value: f3
     }
 }
 
-/// How a chart says its readings.
-#[derive(Clone, Copy)]
-pub(crate) struct ChartFormat {
-    pub(crate) format: Format,
-    /// Whether it keeps the hundredths the table of Apps tells its rows apart by, since most Apps
-    /// and processes do little.
-    pub(crate) fine: bool,
-}
-
-impl ChartFormat {
-    /// The number of a reading that keeps its hundredths, without its unit.
-    fn hundredths(self, value: Option<f32>) -> Option<String> {
-        let kept = matches!(self.format, Format::Gigabytes | Format::Watts);
-        value.filter(|_| self.fine && kept).map(hundredths)
-    }
-
-    /// As `Format::reading`.
-    pub(crate) fn reading(self, value: Option<f32>) -> String {
-        match self.hundredths(value) {
-            Some(number) => format!("{number} {}", self.format.unit()),
-            None => self.format.reading(value),
-        }
-    }
-
-    /// As `reading`, against all the Mac has of it, `installed`, where that has an end.
-    pub(crate) fn whole(self, value: Option<f32>, installed: Option<f32>) -> String {
-        match installed.filter(|_| value.is_some()) {
-            Some(installed) => {
-                format!("{} of {}", self.short(value), self.format.limit(installed))
-            }
-            None => self.reading(value),
-        }
-    }
-
-    /// As `Format::in_column`.
-    pub(crate) fn in_column(self, value: Option<f32>) -> String {
-        let number = self.hundredths(value);
-        number.unwrap_or_else(|| self.format.in_column(value))
-    }
-
-    /// As `Format::short`.
-    pub(crate) fn short(self, value: Option<f32>) -> String {
-        let number = self.hundredths(value);
-        number.unwrap_or_else(|| self.format.short(value))
-    }
-}
-
 /// macOS's name for the memory pressure `level`, or "Unavailable" where the collector read none.
 fn pressure_level_text(level: Option<u64>) -> &'static str {
     match level {
@@ -310,24 +271,19 @@ pub(crate) fn number(value: f32) -> String {
     whole(value)
 }
 
-/// `value` in two digits, since most of a Mac's processes use less than a hundredth of its
-/// processor and a list tells them apart by what they read.
-fn percent(value: f32) -> String {
+/// `value` to two decimals under one and as `number` over it, since most of a Mac's Apps and
+/// processes use less than a hundredth of its processor, a tenth of a watt and a tenth of a
+/// gigabyte, and a list tells them apart by what they read.
+pub(crate) fn two_digits(value: f32) -> String {
     if value == 0.0 || value.abs() >= 0.995 {
         return number(value);
     }
-    if value.abs() < 0.005 {
+    let text = format!("{value:.2}");
+    // The text says what it rounds to, where a comparison would leave 0.005 to read as zero.
+    if matches!(text.as_str(), "0.00" | "-0.00") {
         return "<0.01".into();
     }
-    format!("{value:.2}")
-}
-
-/// `value` to one decimal at any size.
-fn tenths(value: f32) -> String {
-    if value.abs() < 9.95 {
-        return number(value);
-    }
-    format!("{value:.1}")
+    text
 }
 
 /// Whether the text `reading` says that next to nothing was done, or that nothing is known, so a
@@ -335,22 +291,6 @@ fn tenths(value: f32) -> String {
 pub(crate) fn reads_little(reading: &str) -> bool {
     let number = reading.split(' ').next();
     matches!(number, Some("0" | "0%" | "–")) || reading.starts_with('<')
-}
-
-/// `value` to two decimals under ten and one above it, for the columns of a table, whose rows are
-/// told apart by their hundredths: most of a Mac's processes draw less than a tenth of a watt.
-pub(crate) fn hundredths(value: f32) -> String {
-    if value == 0.0 {
-        return "0".into();
-    }
-    if value >= 9.995 {
-        return format!("{value:.1}");
-    }
-    let text = format!("{value:.2}");
-    if text == "0.00" {
-        return "<0.01".into();
-    }
-    text
 }
 
 /// An axis's limit, which is round, so it shows the decimal it has and no other.
