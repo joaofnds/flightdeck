@@ -240,7 +240,7 @@ mod tests {
 
     impl Drop for Fixture {
         fn drop(&mut self) {
-            fs::remove_dir_all(&self.0).unwrap();
+            scratch::test_directory_removed(&self.0);
         }
     }
 }

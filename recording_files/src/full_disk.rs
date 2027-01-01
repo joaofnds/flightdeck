@@ -80,14 +80,8 @@ impl Disk {
 impl Drop for Disk {
     fn drop(&mut self) {
         let detached = self.drop_detached();
-        if std::thread::panicking() {
-            if !detached {
-                eprintln!("the disk image at {} stayed attached", self.mount.display());
-                return;
-            }
-            if let Err(error) = std::fs::remove_dir_all(&self.directory) {
-                eprintln!("{} stayed: {error}", self.directory.display());
-            }
+        if std::thread::panicking() && !detached {
+            eprintln!("the disk image at {} stayed attached", self.mount.display());
             return;
         }
         assert!(
@@ -95,8 +89,7 @@ impl Drop for Disk {
             "the disk image at {} stayed attached",
             self.mount.display()
         );
-        let removed = std::fs::remove_dir_all(&self.directory);
-        assert!(removed.is_ok(), "{}: {removed:?}", self.directory.display());
+        scratch::test_directory_removed(&self.directory);
     }
 }
 

@@ -97,6 +97,22 @@ pub fn enterable_directory() -> &'static Path {
         .path
 }
 
+/// Removes `path`, a directory of one test in this process's, as that test ends, whatever modes
+/// the test left on it. One that stays fails a test that passed. While a failed test unwinds it
+/// is reported instead, since a second panic there aborts the process, which loses the first
+/// one's words and every test still to run.
+pub fn test_directory_removed(path: &Path) {
+    let Err(error) = removed(path) else {
+        return;
+    };
+    let report = format!("{} stayed: {error}", path.display());
+    if std::thread::panicking() {
+        eprintln!("{report}");
+    } else {
+        panic!("{report}");
+    }
+}
+
 /// A directory of mode `mode` in `parent`, made after a sweep of what processes killed earlier
 /// left there, which `removal` removes as the process exits.
 fn held(parent: &Path, mode: u32, removal: extern "C" fn()) -> Held {

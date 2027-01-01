@@ -29,7 +29,7 @@ impl Target {
 
 impl Drop for Target {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.root).unwrap();
+        scratch::test_directory_removed(&self.root);
     }
 }
 

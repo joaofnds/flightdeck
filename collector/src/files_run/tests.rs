@@ -818,7 +818,7 @@ impl ScratchDirectory {
 
 impl Drop for ScratchDirectory {
     fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).unwrap();
+        scratch::test_directory_removed(&self.0);
     }
 }
 

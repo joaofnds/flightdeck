@@ -30,11 +30,6 @@ impl std::ops::Deref for Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        // A directory a failed test left half written is still removed; a failure to remove it
-        // while that test unwinds is not asserted, so its own failure shows.
-        let removed = std::fs::remove_dir_all(&self.0);
-        if !std::thread::panicking() {
-            removed.unwrap();
-        }
+        scratch::test_directory_removed(&self.0);
     }
 }

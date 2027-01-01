@@ -1,6 +1,6 @@
 use std::ffi::{CString, c_char, c_int};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::{Directory, Listed, Listing, entry_decode};
@@ -25,9 +25,7 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        // A test that failed may leave the directory read-only, so make it writable first.
-        let _mode_set = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
-        std::fs::remove_dir_all(&self.0).unwrap();
+        scratch::test_directory_removed(&self.0);
     }
 }
 

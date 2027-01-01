@@ -5,7 +5,7 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use super::{RETAIN, directory, enterable_directory};
+use super::{RETAIN, directory, enterable_directory, test_directory_removed};
 
 /// What a child run of this binary does, named in its environment.
 const ROLE: &str = "SCRATCH_TEST_ROLE";
@@ -44,6 +44,51 @@ fn a_process_whose_test_fails_leaves_nothing() {
 
     assert_eq!(status.code(), Some(101));
     assert_eq!(parent.names(), Vec::<String>::new());
+}
+
+#[test]
+fn a_failed_test_whose_directory_cannot_be_removed_ends_as_any_failed_test() {
+    // Goal: a failed test ends with its own failure where its directory cannot be removed too,
+    // since a second panic would abort the process, with every test still to run.
+    // Method: a child process fails a test whose directory is already gone, so libtest exits
+    // with 101.
+    if child_role() {
+        return;
+    }
+    let parent = Parent::new(
+        "tests::a_failed_test_whose_directory_cannot_be_removed_ends_as_any_failed_test",
+    );
+    let mut child = parent.started("panic-without-directory");
+
+    let status = child.wait().unwrap();
+
+    assert_eq!(status.code(), Some(101), "{status}");
+    assert_eq!(parent.names(), Vec::<String>::new());
+}
+
+#[test]
+fn a_directory_a_test_locked_goes_with_the_test() {
+    // Goal: a test that takes the modes of a directory away, and fails before it gives them
+    // back, leaves nothing for the tests after it.
+    // Method: remove a test's directory holding one of mode 000 with a file in it.
+    let path = directory().join("locked-by-a-test");
+    let locked = path.join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(locked.join("inner"), b"inner").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    test_directory_removed(&path);
+
+    assert!(!path.exists());
+}
+
+#[test]
+#[should_panic(expected = "stayed")]
+fn a_directory_that_stays_fails_a_test_that_passed() {
+    // Goal: a test that passed fails where its directory cannot be removed, so a file it lost
+    // track of shows.
+    // Method: remove a directory that is already gone.
+    test_directory_removed(&directory().join("gone-before-its-test"));
 }
 
 #[test]
@@ -342,6 +387,10 @@ fn child_role() -> bool {
     match ending {
         "exit" | "shielded-exit" => {}
         "panic" => panic!("the child's test fails"),
+        "panic-without-directory" => {
+            let _directory = TestDirectory(made.join("gone"));
+            panic!("the child's test fails");
+        }
         "wait" | "shielded-wait" => {
             let mut line = String::new();
             std::io::stdin().read_line(&mut line).unwrap();
@@ -349,6 +398,15 @@ fn child_role() -> bool {
         other => panic!("unknown role {other}"),
     }
     true
+}
+
+/// A directory of one test, removed when dropped, as each crate's tests keep theirs.
+struct TestDirectory(PathBuf);
+
+impl Drop for TestDirectory {
+    fn drop(&mut self) {
+        test_directory_removed(&self.0);
+    }
 }
 
 /// A temporary directory of one test's own, in which the children it starts make theirs, so no
