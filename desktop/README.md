@@ -258,8 +258,8 @@ or the stretch they are averages over where the range is so long that each point
 `hover_card_unit` what the card says once over them, null where it says nothing, under
 `hover_averages` the mean the chart draws there for each of those rows with the title over them,
 null where the chart draws no means, and under `hover_highest` the line that names the highest
-reading of a point of many seconds. As Live advances, the next reading to pass under the pointer
-becomes the hovered one. Use `hold SECOND` to keep a particular reading. `hover none` takes the
+reading of a point of many seconds, after the stretch the point draws where that is its busiest.
+As Live advances, the next reading to pass under the pointer becomes the hovered one. Use `hold SECOND` to keep a particular reading. `hover none` takes the
 pointer out of the window. The window draws only the charts in view, so it refuses a chart below
 them, which `scroll X Y DELTA_Y` brings up.
 `hold SECOND` holds a second as a click on a chart does, and
@@ -271,7 +271,8 @@ a chart, and `page` answers it under `held_second`. On a summary chart, narrow t
 or less to step by single seconds.
 `range MINUTES` shows that many minutes, and `page` answers them under `range_minutes`.
 `condense average|busiest|highest` has every graph show that of the seconds each of its points
-stands for, as the list beside the strip does. `page` answers the one in use under `condense`, and
+stands for, as the list beside the strip does. Over more than three hours `highest` shows the
+busiest minute, as `busiest` does. `page` answers the one in use under `condense`, and
 what a graph's points show under its `points`, such as `busiest minute in 10 min`, null for a graph
 whose heading does not say.
 

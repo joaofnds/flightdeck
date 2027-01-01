@@ -10,6 +10,7 @@ use recording_files::read::{Points, Question, Reader};
 
 use super::{FilesChart, FilesError, Laid, LiveDashboard, Page, coarser, reach_margin};
 use crate::charts::board_span_seconds;
+use crate::charts::condense::Lengths;
 use crate::live_projection::{
     AppKeyed, BoardAsked, PacedRange, RangePace, Shown, board_asks, board_rankings,
 };
@@ -232,10 +233,12 @@ impl FilesChart {
 
     /// The least seconds a layer of a graph over `seconds` draws the mean of.
     pub(super) fn board_layer_seconds(&self, seconds: &Range<u64>) -> u64 {
-        let length = (seconds.end - seconds.start).max(1);
-        let span = board_span_seconds(length, self.read_width);
-        let stride = self.board_finest(length).span_seconds();
-        self.condense.layer_seconds(span, stride)
+        let range = (seconds.end - seconds.start).max(1);
+        self.condense.layer_seconds(Lengths {
+            range,
+            point: board_span_seconds(range, self.read_width),
+            reading: self.board_finest(range).span_seconds(),
+        })
     }
 }
 

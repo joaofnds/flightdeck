@@ -550,6 +550,41 @@ fn condense_says_what_each_graphs_points_show() {
 }
 
 #[test]
+fn the_highest_second_of_a_long_range_names_the_busiest_minute_and_the_second() {
+    // Goal: past three hours a graph by highest seconds draws the busiest minute, says so, and
+    // still gives the highest second under the pointer.
+    // Method: one burst of three seconds, and four hours later a few more minutes so that the
+    // recording fills the range, read over the three hours around it and over all of it.
+    let stated = recording_path("headless-condense-long");
+    let text = burst_stated_until(21_100, (6_312..6_315, 6_400..21_000));
+    recording_files::stated::write(&text, &stated).unwrap();
+    let mut pages = Pages::open(&stated).unwrap();
+    result(&mut pages, "navigate everything");
+    result(&mut pages, "condense highest");
+    result(&mut pages, "range 360");
+    let mut said = |shown: &str| {
+        result(&mut pages, shown);
+        result(&mut pages, "hover board-cpu 6313");
+        let page = result(&mut pages, "page");
+        let charts = page["board"]["charts"].as_array().unwrap();
+        let chart = charts.iter().find(|chart| chart["id"] == "board-cpu");
+        let points = chart.unwrap()["points"].as_str().unwrap().to_owned();
+        (points, page["hover_highest"].as_str().unwrap().to_owned())
+    };
+    let clock = |second| crate::chart_axes::clock(second, true);
+
+    let (short, long) = (said("drag-range board-cpu 6000 16799"), said("range back"));
+
+    let reached = format!("reached 50% at {}", clock(6_312));
+    assert_eq!(short.0, "highest second in 1 min");
+    assert_eq!(short.1, format!("Whole Mac {reached}"));
+    assert_eq!(long.0, "busiest minute in 2 min");
+    // Three seconds of one core and 57 of a tenth.
+    let minute = format!("averaged 7.2% for 1 min from {}", clock(6_300));
+    assert_eq!(long.1, format!("Whole Mac {minute}. It {reached}."));
+}
+
+#[test]
 fn following_a_brief_process_shows_the_seconds_around_it() {
     // Goal: a press on a process that ran for twelve seconds of twenty minutes shows what it did
     // rather than a sliver, says where it was not running, and one press leads back.

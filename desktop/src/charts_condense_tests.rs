@@ -394,10 +394,118 @@ fn a_layer_draws_the_mean_of_no_fewer_seconds_than_a_reading_holds() {
     // Goal: whom a stack draws alone is judged by the seconds its layers average, since one judged
     // by a single second would draw hundreds of Apps nobody could see.
     // Method: ask for a point of ten minutes read by the minute and by the second, and for one too
-    // short to hold stretches.
-    let layer = |span, stride| Condense::ALL.map(|way| way.layer_seconds(span, stride));
+    // short to hold stretches, then for two of a long range, one of them read by ten minutes.
+    let layer = |range, point, reading| {
+        let lengths = Lengths {
+            range,
+            point,
+            reading,
+        };
+        Condense::ALL.map(|way| way.layer_seconds(lengths))
+    };
 
-    assert_eq!(layer(600, 60), [600, 60, 60]);
-    assert_eq!(layer(600, 1), [600, 120, 1]);
-    assert_eq!(layer(5, 1), [5, 5, 1]);
+    assert_eq!(layer(LONG_RANGE_SECONDS, 600, 60), [600, 60, 60]);
+    assert_eq!(layer(LONG_RANGE_SECONDS, 600, 1), [600, 120, 1]);
+    assert_eq!(layer(LONG_RANGE_SECONDS, 5, 1), [5, 5, 1]);
+    assert_eq!(layer(LONG_RANGE_SECONDS + 1, 120, 10), [120, 60, 60]);
+    assert_eq!(layer(7 * 86_400, 3_600, 600), [3_600, 600, 600]);
+}
+
+/// Readings of `reading` seconds over `span` seconds, all at 1 with a highest second of 2, but for
+/// one minute that read 41 throughout and a later one that read 1 but for a second at 90.
+fn minutes(condense: Condense, span: u64, reading: u64) -> Panel {
+    const BUSY: std::ops::Range<u64> = FIRST + 180..FIRST + 240;
+    const BLIP: u64 = FIRST + 420;
+    let place = |second| Peak {
+        wall_second: second,
+        run: [0; 16],
+        part: 0,
+        tick: second,
+    };
+    let seconds = (FIRST..FIRST + span).step_by(usize::try_from(reading).unwrap());
+    let seconds: Vec<u64> = seconds.collect();
+    let high = |second: &u64| match *second {
+        second if BUSY.contains(&second) => 42.0,
+        BLIP => 90.0,
+        _ => 2.0,
+    };
+    let values: Vec<Option<f32>> = seconds
+        .iter()
+        .map(|second| Some(if BUSY.contains(second) { 41.0 } else { 1.0 }))
+        .collect();
+    let mut whole: crate::data::Line = serde_json::from_value(line("Mac", &values)).unwrap();
+    let reach = |second: &u64| {
+        Some(LineReach {
+            high: high(second),
+            peak: place(*second),
+        })
+    };
+    whole.extremes = Some(seconds.iter().map(reach).collect());
+    let mut panel = chart(condense, &[]);
+    panel.window = Some(TimeWindow { first: FIRST, span });
+    panel.positions = Some(
+        seconds
+            .iter()
+            .map(|second| charts_fraction(second - FIRST, span))
+            .collect(),
+    );
+    panel.places = Some(seconds.iter().map(|second| place(*second)).collect());
+    panel.thinning = Some(crate::data::Thinning {
+        seconds: reading,
+        detail_first: FIRST + span,
+    });
+    panel.lines = vec![whole].into();
+    panel
+}
+
+fn charts_fraction(seconds: u64, span: u64) -> f32 {
+    super::super::window_fraction(seconds, span)
+}
+
+/// Room for a point every ten minutes of four hours.
+const TEN_MINUTES_OF_FOUR_HOURS: f32 = 96.0;
+
+#[test]
+fn a_highest_second_of_a_long_range_draws_the_busiest_minute() {
+    // Goal: a busy day reads apart from a calm one. Where a point holds many minutes one of its
+    // seconds is nearly always at the top, so a line of highest seconds runs along it all day.
+    // Method: four hours that hold a busy minute and a higher second alone in one point, read by
+    // the minute and by ten seconds, and the three hours before the long ranges begin.
+    for reading in [60, 10] {
+        let panel = minutes(Condense::HighestSecond, 14_400, reading);
+        let width = px(TEN_MINUTES_OF_FOUR_HOURS);
+
+        let stretch = stretch_at((&panel, 0), width, FIRST + 420).unwrap();
+
+        assert_eq!(stretch.value.to_bits(), 41.0_f32.to_bits());
+        assert_eq!(stretch.seconds, FIRST + 180..FIRST + 240);
+        assert_eq!(stretch_seconds(&panel, width), Some(60));
+        assert_eq!(heights(&panel)[0][0][0].to_bits(), 41.0_f32.to_bits());
+    }
+    let panel = minutes(Condense::HighestSecond, LONG_RANGE_SECONDS, 60);
+    let short = stretch_at((&panel, 0), px(72.0), FIRST + 420).unwrap();
+    assert_eq!(short.value.to_bits(), 90.0_f32.to_bits());
+}
+
+#[test]
+fn a_busiest_stretch_of_a_long_range_is_never_shorter_than_the_highest_second_draws() {
+    // Goal: the highest second never draws less than the busiest stretch, whose readings can be
+    // shorter than a minute on a range past three hours.
+    // Method: four hours read by ten seconds, under both.
+    let drawn = |way| {
+        let panel = minutes(way, 14_400, 10);
+        stretch_seconds(&panel, px(TEN_MINUTES_OF_FOUR_HOURS))
+    };
+
+    assert_eq!(drawn(Condense::BusiestStretch), Some(60));
+    assert_eq!(drawn(Condense::HighestSecond), Some(60));
+}
+
+#[test]
+fn a_point_of_a_long_range_no_longer_than_a_minute_draws_all_of_it() {
+    // Goal: a graph wide enough for every minute of a long range says that it draws averages.
+    // Method: four hours on a plot with room for a point a minute.
+    let panel = minutes(Condense::HighestSecond, 14_400, 10);
+
+    assert_eq!(stretch_seconds(&panel, px(960.0)), None);
 }

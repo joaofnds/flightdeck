@@ -1261,24 +1261,39 @@ impl LiveDashboard {
         span_read((panel, line), width, (newest, second))
     }
 
-    /// The highest reading the drawn point around `second` averages, and when it was read, for the
-    /// line a tooltip's notes speak of, since each line of a chart of many reached its own at
-    /// another second. It leaves out the unit the rows leave out.
+    /// What the drawn point around `second` picks out of its seconds, for the line a tooltip's
+    /// notes speak of, since each line of a chart of many reached its own at another second. A user
+    /// who asked for the highest second is given it where the point draws its busiest minute too.
     fn board_tooltip_highest(&self, panel: &Panel, second: u64) -> Option<String> {
         let line = heading_line(panel)?;
         let name = &panel.lines.get(line)?.name;
         let width = self.plots.last_width(&panel.id)?;
-        let format = self.board_format(&panel.id);
-        if panel.board.condense == Condense::BusiestStretch
-            && let Some(seconds) = condense::stretch_seconds(panel, width)
-        {
-            let stretch = condense::stretch_at((panel, line), width, second)?;
-            let reading = format.in_column(Some(stretch.value));
-            let (length, from) = (seconds_text(seconds), clock(stretch.seconds.start, true));
-            return Some(format!(
-                "{name} averaged {reading} for {length} from {from}"
-            ));
-        }
+        let reached = || self.board_tooltip_reached((panel, line), width, second);
+        let stretch = condense::stretch_seconds(panel, width);
+        let Some(seconds) = stretch.filter(|seconds| *seconds > 1) else {
+            return Some(format!("{name} {}", reached()?));
+        };
+
+        let stretch = condense::stretch_at((panel, line), width, second)?;
+        let reading = self.board_format(&panel.id).in_column(Some(stretch.value));
+        let (length, from) = (seconds_text(seconds), clock(stretch.seconds.start, true));
+        let averaged = format!("{name} averaged {reading} for {length} from {from}");
+        let asked = panel.board.condense == Condense::HighestSecond;
+        let reached = asked.then(reached).flatten();
+        Some(match reached {
+            Some(reached) => format!("{averaged}. It {reached}."),
+            None => averaged,
+        })
+    }
+
+    /// The highest reading the point that line `line` of `panel` draws around `second` stands for,
+    /// and when it was read. It leaves out the unit the rows leave out.
+    fn board_tooltip_reached(
+        &self,
+        (panel, line): (&Panel, usize),
+        width: Pixels,
+        second: u64,
+    ) -> Option<String> {
         let newest = self.files_newest_second()?;
         let seconds = charts::point_seconds(panel, width)?;
         let (value, read_at) = if self.files_read_spans() {
@@ -1287,8 +1302,8 @@ impl LiveDashboard {
         } else {
             span_read((panel, line), width, (newest, second))?.highest?
         };
-        let (reading, read_at) = (format.in_column(Some(value)), clock(read_at, true));
-        Some(format!("{name} reached {reading} at {read_at}"))
+        let reading = self.board_format(&panel.id).in_column(Some(value));
+        Some(format!("reached {reading} at {}", clock(read_at, true)))
     }
 
     /// The charts that have a module on the page, in the order they were read.
@@ -1674,10 +1689,7 @@ fn averages_text(panel: &Panel, width: Pixels) -> Option<String> {
     let Some(stretch) = condense::stretch_seconds(panel, width) else {
         return Some(format!("{span} averages"));
     };
-    let highest = match panel.board.condense {
-        Condense::HighestSecond => "highest",
-        Condense::Average | Condense::BusiestStretch => "busiest",
-    };
+    let highest = if stretch == 1 { "highest" } else { "busiest" };
     Some(format!("{highest} {} in {span}", stretch_name(stretch)))
 }
 

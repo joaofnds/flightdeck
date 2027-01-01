@@ -5,7 +5,8 @@ use gpui::Pixels;
 use num_traits::ToPrimitive;
 
 use super::{
-    ClockedReadings, Panel, TICK_SECONDS, panel_clock, span_mean_f32, span_seconds_f64, stacked,
+    ClockedReadings, Panel, ReadingClock, TICK_SECONDS, panel_clock, span_mean_f32,
+    span_seconds_f64, stacked,
 };
 use crate::data::Line;
 
@@ -18,7 +19,7 @@ pub(crate) enum Condense {
     /// The mean of the busiest stretch among them, so a burst that lasted keeps its height and one
     /// second alone does not count.
     BusiestStretch,
-    /// The highest reading among them.
+    /// The highest reading among them, or over a long range the mean of their busiest minute.
     HighestSecond,
 }
 
@@ -38,7 +39,7 @@ impl Condense {
         match self {
             Self::Average => "How much went on. Short bursts shrink.",
             Self::BusiestStretch => "The highest level that lasted.",
-            Self::HighestSecond => "Every burst at full height, however short.",
+            Self::HighestSecond => "Every burst at full height. Past 3 hours, the busiest minute.",
         }
     }
 
@@ -63,39 +64,60 @@ impl Condense {
         }
     }
 
-    /// How many seconds a layer of a stack draws the mean of at each point of `span` seconds, where
-    /// its readings stand for `stride` seconds each. A layer under the highest second of the whole
-    /// is the mean of the reading that holds it.
-    pub(crate) fn layer_seconds(self, span: u64, stride: u64) -> u64 {
-        match self {
-            Self::HighestSecond => stride.min(span),
-            Self::Average | Self::BusiestStretch => {
-                self.stretch_seconds(span, stride).unwrap_or(span)
-            }
+    /// How many seconds a layer of a stack draws the mean of at each point. A layer under the
+    /// highest second of the whole is the mean of the reading that holds it.
+    pub(crate) fn layer_seconds(self, lengths: Lengths) -> u64 {
+        match self.stretch_seconds(lengths) {
+            Some(stretch) => stretch.max(lengths.reading).min(lengths.point),
+            None => lengths.point,
         }
     }
 
-    /// How long the stretch is that a point of `span` seconds draws, where its readings stand for
-    /// `stride` seconds each. None where the point draws all its seconds, as it does where it has
-    /// too few to hold stretches.
-    fn stretch_seconds(self, span: u64, stride: u64) -> Option<u64> {
-        assert!(span > 0);
-        assert!(stride > 0);
+    /// How long the stretch is that a point draws. None where the point draws all its seconds, as
+    /// it does where it has too few to hold stretches.
+    fn stretch_seconds(self, lengths: Lengths) -> Option<u64> {
+        let Lengths {
+            range,
+            point,
+            reading,
+        } = lengths;
+        assert!(range > 0);
+        assert!(point > 0);
+        assert!(reading > 0);
         let stretch = match self {
-            Self::Average => span,
+            Self::Average => point,
+            // One second of a point of many minutes is nearly always at the top, so a line of
+            // highest seconds would run along the top of its graph all through a busy day.
+            Self::BusiestStretch | Self::HighestSecond if range > LONG_RANGE_SECONDS => {
+                reading.max(LONG_STRETCH_SECONDS)
+            }
             Self::HighestSecond => TICK_SECONDS,
-            Self::BusiestStretch if stride > TICK_SECONDS => stride,
+            Self::BusiestStretch if reading > TICK_SECONDS => reading,
             // A stretch of one second would be a blip, and the mean of so short a point lasted.
-            Self::BusiestStretch if span < STRETCHES * STRETCH_SECONDS_MIN => span,
+            Self::BusiestStretch if point < STRETCHES * STRETCH_SECONDS_MIN => point,
             Self::BusiestStretch => {
-                assert!(span.is_multiple_of(STRETCHES));
-                span / STRETCHES
+                assert!(point.is_multiple_of(STRETCHES));
+                point / STRETCHES
             }
         };
-        (stretch < span).then_some(stretch)
+        (stretch < point).then_some(stretch)
     }
 }
 
+/// How many seconds a chart's range, each point it draws and each reading the point is picked from
+/// stand for.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Lengths {
+    pub(crate) range: u64,
+    pub(crate) point: u64,
+    pub(crate) reading: u64,
+}
+
+/// The longest range whose points draw their highest second. It is one length for every graph of a
+/// page, whatever its width, so that they all draw the same.
+const LONG_RANGE_SECONDS: u64 = 3 * 3_600;
+/// The least seconds that a point of a longer range draws.
+const LONG_STRETCH_SECONDS: u64 = 60;
 /// How many stretches a point is cut into where the recording has each of its seconds.
 const STRETCHES: u64 = 5;
 const STRETCH_SECONDS_MIN: u64 = 2;
@@ -115,15 +137,23 @@ pub(crate) struct Stretch {
 /// point draws all its seconds.
 pub(crate) fn stretch_seconds(panel: &Panel, width: Pixels) -> Option<u64> {
     let clock = panel_clock(panel)?;
-    let way = panel.board.condense;
-    let stride = clock.stride(clock.window.first);
-    let stretch = way.stretch_seconds(clock.span_seconds(width), stride)?;
+    let lengths = lengths_of(&clock, width);
+    let stretch = panel.board.condense.stretch_seconds(lengths)?;
     let kept = panel.lines.iter().any(|line| line.extremes.is_some());
-    if way == Condense::HighestSecond && !kept {
+    if stretch == TICK_SECONDS && !kept {
         // The recording kept only the mean of these seconds, and each reading is one.
-        return (stride < clock.span_seconds(width)).then_some(stride);
+        return (lengths.reading < lengths.point).then_some(lengths.reading);
     }
     Some(stretch)
+}
+
+/// The lengths of a chart on `clock` whose plot is `width` wide.
+fn lengths_of(clock: &ReadingClock, width: Pixels) -> Lengths {
+    Lengths {
+        range: clock.window.span,
+        point: clock.span_seconds(width),
+        reading: clock.stride(clock.window.first),
+    }
 }
 
 /// Whether the whole a stack adds up to draws the highest second of each of its points while the
@@ -136,7 +166,6 @@ pub(crate) fn whole_apart(panel: &Panel, width: Pixels) -> bool {
     panel.stack == Some(true)
         && whole.is_some_and(|whole| !stacked(panel, whole))
         && clock.stride(clock.window.first) > TICK_SECONDS
-        && panel.board.condense == Condense::HighestSecond
         && stretch_seconds(panel, width) == Some(TICK_SECONDS)
 }
 
@@ -158,9 +187,8 @@ impl<'a> Condensed<'a> {
     /// the mean of all of its own.
     pub(super) fn of(panel: &'a Panel, view: Range<usize>, width: Pixels) -> Option<Self> {
         let clock = panel_clock(panel)?;
-        let span = clock.span_seconds(width);
-        let stride = clock.stride(clock.window.first);
-        let stretch = panel.board.condense.stretch_seconds(span, stride)?;
+        let lengths = lengths_of(&clock, width);
+        let stretch = panel.board.condense.stretch_seconds(lengths)?;
         let clocked = ClockedReadings {
             clock,
             positions: panel.positions.as_deref()?,
@@ -170,7 +198,7 @@ impl<'a> Condensed<'a> {
             panel,
             clocked,
             view,
-            span,
+            span: lengths.point,
             stretch,
             shared: None,
         };
@@ -217,7 +245,7 @@ impl<'a> Condensed<'a> {
         let stretches = self.stretches(line);
         let mut values = values.to_vec();
         let own = &self.panel.lines[line];
-        if self.panel.board.condense == Condense::HighestSecond && !stacked(self.panel, own) {
+        if self.draws_seconds() && !stacked(self.panel, own) {
             let sign = if own.negative == Some(true) {
                 -1.0
             } else {
@@ -234,6 +262,11 @@ impl<'a> Condensed<'a> {
     /// Which of the readings in view count toward the points of a stack, none on another chart.
     pub(super) fn counted_shared(&self) -> Option<Vec<bool>> {
         self.shared.as_ref().map(|shared| self.counted(shared))
+    }
+
+    /// Whether each point draws one second, which the recording may keep beside a mean of several.
+    fn draws_seconds(&self) -> bool {
+        self.stretch == TICK_SECONDS
     }
 
     fn counted(&self, stretches: &[Stretch]) -> Vec<bool> {
@@ -310,7 +343,7 @@ impl<'a> Condensed<'a> {
         (index, side): (usize, usize),
         (value, covered): (f32, Range<u64>),
     ) -> Candidate {
-        let highest = self.panel.board.condense == Condense::HighestSecond;
+        let highest = self.draws_seconds();
         let (value, seconds) = if highest {
             highest_of(line, index, (value, &covered))
         } else {

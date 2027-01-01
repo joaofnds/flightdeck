@@ -382,6 +382,23 @@ top of the scale, where points can't be told apart, in 55% of the processor's. I
 Mac, busy with builds, so the order matters more than the figures. No way is best for every
 reading, which is the owner's case for a choice.
 
+**Past three hours the highest second draws the busiest minute,** as the owner agreed on 2027-01-01:
+asked whether "Highest second" should show the busiest minute on long ranges, they answered "yes".
+On the night before, ten minutes to a point, the processor's line of highest seconds ran along 100%
+for hours while builds kept it at 20% to 40%, and it stood far above its Apps, which each draw a
+mean.
+The busiest minute shows which hours were busy, and the Apps fill the height under it. The card at
+the pointer still gives the highest second of the point and when it was, and the Data table that of
+the range.
+
+- **The range decides, not the length of a point.** The graphs of one page differ in width, so at
+  three hours their points stand for one, two and three minutes, and a rule by the point would draw
+  two kinds of line on one page.
+- **The busiest stretch draws the same minute there.** Over six hours it drew the busiest ten
+  seconds, which would have stood above the highest second's line.
+- **Over a week both draw the busiest ten minutes of an hour,** since a week's graphs read nothing
+  shorter, and each graph's heading says so.
+
 **How it was measured,** so it can be repeated on another day or for another way:
 
 - **Input:** every second of the range through `recording_files`' reader, for the processor's busy
