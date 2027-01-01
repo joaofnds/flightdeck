@@ -28,6 +28,7 @@ use crate::live_projection::{AppKeyed, app_name};
 use crate::live_purpose::view::Explained;
 use crate::live_repeats::{AppTimes, Kind, KindTimes, Repeats, Time, seconds_in};
 use crate::live_request::app_key_bytes_hex;
+use crate::live_simple::capitalized;
 use crate::live_week::Did;
 use crate::live_words::{IN_ALL, IN_ALL_PRESSURE};
 
@@ -465,7 +466,7 @@ impl LiveDashboard {
         let label = format!(
             "{began}, {lasted}, {}, {}",
             leader.as_deref().unwrap_or(APP_NOT_RECORDED),
-            time.said
+            time.said_beside_leader()
         );
         let who = leader.map(|leader| {
             let text = div().min_w_0().name_cut().text_color(rgb(ink::VALUE));
@@ -478,6 +479,7 @@ impl LiveDashboard {
                 .child(text.child(leader))
         });
         let said = div().flex_1().min_w_0().truncate();
+        let text = time.said_beside_leader().to_owned();
         div()
             .id(SharedString::from(id.clone()))
             .debug_selector(move || id)
@@ -501,7 +503,7 @@ impl LiveDashboard {
                     .child(lasted),
             )
             .children(who)
-            .child(said.text_color(rgb(ink::LABEL)).child(time.said.clone()))
+            .child(said.text_color(rgb(ink::LABEL)).child(text))
     }
 
     /// The times of `own` its open row lists, the newest first.
@@ -1029,13 +1031,18 @@ fn repeats_apps_title(did: Did) -> &'static str {
 /// What the page says of the `kinds` that never came back. The graphs may still show seconds of
 /// what is told by the minute.
 fn repeats_never(kinds: &[Kind]) -> Vec<String> {
-    let said = |by_minute: bool, seldom: &str| {
+    let named = |by_minute: bool, before_last: &str| {
         let kinds = kinds.iter().filter(|kind| kind.by_minute() == by_minute);
         let named: Vec<&str> = kinds.map(|kind| kind.never()).collect();
-        (!named.is_empty()).then(|| format!("{seldom}: {}", named.join(", ")))
+        let (last, rest) = named.split_last()?;
+        if rest.is_empty() {
+            return Some((*last).to_owned());
+        }
+        Some(format!("{} {before_last} {last}", rest.join(", ")))
     };
-    let said = [said(true, "Never for a whole minute"), said(false, "Never")];
-    said.into_iter().flatten().collect()
+    let minutes = named(true, "or").map(|named| format!("No minute had {named}"));
+    let verdicts = named(false, "and").map(|named| format!("{} never rose", capitalized(&named)));
+    minutes.into_iter().chain(verdicts).collect()
 }
 
 fn repeats_apps_heading(did: Did) -> Div {

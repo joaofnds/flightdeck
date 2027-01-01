@@ -7,7 +7,7 @@ use std::ops::Range;
 use crate::charts::facts::{LineStretch, seconds_f32};
 use crate::charts::states::StateRow;
 use crate::live_board_format::Format;
-use crate::live_happened::usual_and_most;
+use crate::live_happened::{part_reading, usual_and_most};
 use crate::live_projection::AppKeyed;
 use crate::live_stretches::{
     DISK_BUSY, FANS_SPUN_UP, HALF_BUSY, NETWORK_BUSY, PRESSED, Rule, highest, mean, rises,
@@ -72,7 +72,7 @@ impl Kind {
         }
     }
 
-    /// What a reader is told never happened, after how seldom it did not (`Self::by_minute`).
+    /// What a reader is told no minute had, or of the verdicts of macOS, what never rose.
     pub(crate) const fn never(self) -> &'static str {
         match self {
             Self::Processor => "processor over half busy",
@@ -81,8 +81,8 @@ impl Kind {
             Self::Disk => "disk over 120 MB/s",
             Self::Network => "network over 3 MB/s",
             Self::Fans => "fans over 2,500 rpm",
-            Self::MemoryPressure => "memory pressure up",
-            Self::HeatPressure => "heat pressure up",
+            Self::MemoryPressure => "memory pressure",
+            Self::HeatPressure => "heat pressure",
         }
     }
 
@@ -119,6 +119,9 @@ pub(crate) struct Ahead {
 pub(crate) struct Time {
     pub(crate) seconds: Range<u64>,
     pub(crate) said: String,
+    /// The same with the part of the App that did most first, for a list that names that App beside
+    /// it, where a reading of the whole Mac would be taken for the App's. None where it would not.
+    pub(crate) led: Option<String>,
     /// The Apps that did most of it, that which did most first, none where nobody records whose it
     /// was.
     pub(crate) ahead: Vec<Ahead>,
@@ -127,6 +130,11 @@ pub(crate) struct Time {
 impl Time {
     pub(crate) fn leader(&self) -> Option<&AppKeyed> {
         Some(&self.ahead.first()?.app)
+    }
+
+    /// What a list that names the leader beside it says of it.
+    pub(crate) fn said_beside_leader(&self) -> &str {
+        self.led.as_ref().unwrap_or(&self.said)
     }
 }
 
@@ -275,6 +283,7 @@ fn apps_found(week: &Week, did: Did, found: &mut Vec<AppFound>) {
             let time = Time {
                 seconds,
                 said,
+                led: None,
                 ahead,
             };
             (time, work)
@@ -319,10 +328,15 @@ fn times(week: &Week, kind: Kind) -> Vec<Time> {
         }
     };
     let times = stretches(&reads, week.seconds(), rule).into_iter();
-    let times = times.map(|seconds| Time {
-        said: said(kind, &reads, &seconds),
-        ahead: did.map_or_else(Vec::new, |did| ahead(week, did, &seconds)),
-        seconds,
+    let times = times.map(|seconds| {
+        let most = did.map_or_else(Vec::new, |did| week.did(did, &seconds));
+        let own = most.first().map(|(_, own)| *own);
+        Time {
+            said: said(kind, &reads, &seconds),
+            led: own.and_then(|own| led(kind, own, (&reads, &seconds))),
+            ahead: did.map_or_else(Vec::new, |did| ahead(did, most)),
+            seconds,
+        }
     });
     times.collect()
 }
@@ -338,6 +352,26 @@ fn said(kind: Kind, reads: &[LineStretch], seconds: &Range<u64>) -> String {
         Kind::HeatPressure => return worst(reads, seconds, StateRow::HeatPressure),
     };
     usual_and_most(reads, seconds, format).join(", ")
+}
+
+/// The same beside the App that did `own` of it, in an order that gives it no reading but its own.
+/// A percentage "of the processor's" would read as a share of a share.
+fn led(kind: Kind, own: f32, (reads, seconds): (&[LineStretch], &Range<u64>)) -> Option<String> {
+    let format = match kind {
+        Kind::Processor => Format::Percent,
+        Kind::Disk => Format::Rate,
+        _ => return None,
+    };
+    let whole = mean(reads, seconds)?;
+    let own = part_reading((own, whole), format)?;
+    let mut said = usual_and_most(reads, seconds, format);
+    said[0] = if kind == Kind::Processor {
+        let whole = format.reading(Some(whole));
+        format!("{own} on average, with the processor at {whole}")
+    } else {
+        format!("{own} of the disk's {}", said[0])
+    };
+    Some(said.join(", "))
 }
 
 fn memory_times(week: &Week) -> Vec<Time> {
@@ -358,6 +392,10 @@ fn memory_times(week: &Week) -> Vec<Time> {
         });
         let mut grew: Vec<_> = grew.filter(|(_, grew)| *grew >= 0.1).collect();
         grew.sort_by(|(_, left), (_, right)| right.total_cmp(left));
+        let own = grew.first().map(|(_, own)| *own);
+        let led =
+            own.and_then(|own| part_reading((own, high.value - low.value), Format::Gigabytes));
+        let led = led.map(|own| format!("Up by {own} of the Mac's {growth}, to {of}"));
         let ahead = grew.into_iter().take(AHEAD_MAX).map(|(app, grew)| Ahead {
             app,
             did: format!("up by {}", Format::Gigabytes.reading(Some(grew))),
@@ -365,21 +403,22 @@ fn memory_times(week: &Week) -> Vec<Time> {
         Time {
             seconds: low.seconds.start..high.seconds.end,
             said: format!("Up by {growth}, to {of}"),
+            led,
             ahead: ahead.collect(),
         }
     });
     times.collect()
 }
 
-/// The Apps that did most of `did` over `seconds`.
-fn ahead(week: &Week, did: Did, seconds: &Range<u64>) -> Vec<Ahead> {
+/// The first of the Apps `most`, which did most of `did`, with what each did.
+fn ahead(did: Did, most: Vec<(AppKeyed, f32)>) -> Vec<Ahead> {
     let format = match did {
         Did::Processor => Format::Percent,
         Did::Disk => Format::Rate,
         Did::Memory => Format::Gigabytes,
     };
-    let did = week.did(did, seconds).into_iter().take(AHEAD_MAX);
-    let ahead = did.map(|(app, did)| Ahead {
+    let ahead = most.into_iter().take(AHEAD_MAX);
+    let ahead = ahead.map(|(app, did)| Ahead {
         app,
         did: format.reading(Some(did)),
     });

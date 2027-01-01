@@ -52,6 +52,48 @@ fn each_time_the_processor_was_busy_is_counted_with_the_app_that_did_most() {
 }
 
 #[test]
+fn a_reading_of_the_whole_mac_beside_an_app_says_how_much_of_it_was_the_app_s() {
+    // Goal: a list that names the App ahead never gives the whole Mac's reading as that App's.
+    // Method: a busy processor and a busy disk of which an App did a part, the disk of which
+    // another did all, and memory that grew by more than any App's.
+    let mut made = rested(0..DAY);
+    made.whole(|hour| &mut hour.processor, 100..110, 80.0);
+    made.whole(|hour| &mut hour.processor, 105..106, 90.0);
+    made.app(Did::Processor, "Builder", 100..110, 60.0);
+    for (busy, name, moved) in [(200..205, "Builder", 150.0), (300..305, "Copier", 200.0)] {
+        made.whole(|hour| &mut hour.disk, busy.clone(), 200.0);
+        made.app(Did::Disk, name, busy, moved);
+    }
+    made.whole(|hour| &mut hour.memory_all, 0..DAY, 32.0);
+    made.whole(|hour| &mut hour.memory, 0..DAY, 10.0);
+    made.whole(|hour| &mut hour.memory, 400..420, 16.0);
+    made.app(Did::Memory, "Builder", 0..DAY, 1.0);
+    made.app(Did::Memory, "Builder", 400..420, 6.0);
+
+    let repeats = Found::of(&made.week()).within(minutes(0..DAY));
+
+    let listed = |kind| {
+        let times = of(&repeats, kind).times.iter();
+        times.map(Time::said_beside_leader).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        listed(Kind::Processor),
+        ["60% on average, with the processor at 81%, 90% in its busiest minute"]
+    );
+    assert_eq!(
+        listed(Kind::Disk),
+        [
+            "150 MB/s of the disk's 200 MB/s on average",
+            "200 MB/s on average"
+        ]
+    );
+    assert_eq!(
+        listed(Kind::Memory),
+        ["Up by 5.0 GB of the Mac's 6.0 GB, to 16 of 32 GB"]
+    );
+}
+
+#[test]
 fn a_stretch_of_time_counts_the_same_over_a_day_as_over_a_week() {
     // Goal: no window gives another count than a longer one for what both hold. Method: a week in
     // which the disk is busy every three hours, and the last day of it both ways.

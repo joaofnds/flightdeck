@@ -198,10 +198,10 @@ fn what_never_came_back_is_told_apart_from_what_only_seconds_of_it_would(cx: &mu
     let mut board = open(cx, "repeats-never");
 
     assert!(board.shows(
-        "repeats-never:Never for a whole minute: graphics over half busy, memory up by 4 GB, \
-         network over 3 MB/s, fans over 2,500 rpm"
+        "repeats-never:No minute had graphics over half busy, memory up by 4 GB, \
+         network over 3 MB/s or fans over 2,500 rpm"
     ));
-    assert!(board.shows("repeats-never:Never: memory pressure up, heat pressure up"));
+    assert!(board.shows("repeats-never:Memory pressure and heat pressure never rose"));
     board.close();
 }
 
