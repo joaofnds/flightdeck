@@ -155,32 +155,31 @@ mod tests {
     #[test]
     fn each_written_second_tells_the_app_what_it_read() {
         // Goal: an app that shows the newest second hears its readings as it is written.
-        // Method: record three seconds with progress asked for, and read this Mac's memory and
-        // processor from the last line of readings.
+        // Method: record with progress asked for until a second has rates, and read this Mac's
+        // memory and processor from what the process told of it.
         use recording_files::lines::Line;
         let scratch = Scratch::new("files-readings");
+        let recording = scratch.path.join("recording");
+        let mut running = Running::started(progress_command(&recording).arg("--until-input-ends"));
 
-        let output = timed(&scratch.path.join("recording"), 3)
-            .env(PROGRESS_ENV, "1")
-            .output()
-            .unwrap();
+        let (read, mut told) = running.until_rates();
+        drop(running.input.take());
+        told.extend(running.lines.iter());
 
-        assert!(output.status.success(), "{output:?}");
-        let told = String::from_utf8(output.stdout).unwrap();
-        let readings: Vec<_> = told.lines().filter_map(Readings::parse).collect();
-        let appended = told
-            .lines()
-            .filter_map(Progress::parse)
-            .next_back()
-            .unwrap();
-        let last = readings.last().unwrap();
+        let status = running.exit_within(Duration::from_secs(10)).unwrap();
+        assert!(status.success());
+        let told = || told.iter().map(String::as_str);
+        let last = told().filter_map(Readings::parse).next_back().unwrap();
+        let appended = told().filter_map(Progress::parse).next_back().unwrap();
         assert_eq!(last.tick, appended.appended);
-        assert!(last.value(Line::MemoryTotal).unwrap() > 0.0);
-        assert!(last.value(Line::LogicalCpus).unwrap() >= 1.0);
-        assert!(last.value(Line::CpuBusySum).unwrap() > 0.0);
-        let cores = told.lines().filter_map(Cores::parse).next_back().unwrap();
-        let count = last.value(Line::LogicalCpus);
-        assert_eq!(cores.tick, last.tick);
+        assert!(read.value(Line::MemoryTotal).unwrap() > 0.0);
+        assert!(read.value(Line::LogicalCpus).unwrap() >= 1.0);
+        assert!(read.value(Line::CpuBusySum).unwrap() > 0.0);
+        let cores = told()
+            .filter_map(Cores::parse)
+            .find(|cores| cores.tick == read.tick)
+            .unwrap();
+        let count = read.value(Line::LogicalCpus);
         assert_eq!(
             count,
             u32::try_from(cores.busy_percents().len())
@@ -725,6 +724,25 @@ mod tests {
                 last = Some(line);
             }
             panic!("no {reason:?} in 512 lines: {last:?}");
+        }
+
+        /// What the process told of the first second it read right after another, and every line up
+        /// to it. A busy Mac can miss any tick, and the next one has no rates.
+        fn until_rates(&self) -> (Readings, Vec<String>) {
+            let mut told = Vec::new();
+            let mut before: Option<u64> = None;
+            for _ in 0..512 {
+                let line = self.line(Duration::from_secs(30)).unwrap();
+                let readings = Readings::parse(&line);
+                told.push(line);
+                if let Some(readings) = readings {
+                    if before.is_some_and(|tick| tick.strict_add(1) == readings.tick) {
+                        return (readings, told);
+                    }
+                    before = Some(readings.tick);
+                }
+            }
+            panic!("no two ticks in a row in 512 lines: {told:?}");
         }
 
         /// The next line the process writes within `limit`, or `None` where none came, since the
