@@ -460,7 +460,8 @@ none runs. `listed` names each entry Launch Services keeps of it, which is what 
 icon for: its process, whether it told macOS its launch is over under `ready`, until which its icon
 bounces, and under `exited` whether the process is gone while macOS keeps the entry for a launchd
 job it loaded. `launchd_holds` says whether launchd has its agent, and `recording` gives the age of the
-newest second in what the agent records. `--installed build` answers the same of a bundle a build
+newest second in what the app records: the files the `--files` of the copy that runs names, or the
+user's own for the app a release ships. `--installed build` answers the same of a bundle a build
 made.
 
 `just agent-check` follows a test build's agent through its life on the real launchd: it records with

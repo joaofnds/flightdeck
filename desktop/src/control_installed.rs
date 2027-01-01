@@ -4,12 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use core_foundation::array::CFArray as PlistArray;
-use core_foundation::base::{CFType as PlistValue, TCFType};
 use core_foundation::bundle::CFBundle;
-use core_foundation::data::CFData;
-use core_foundation::dictionary::CFDictionary as PlistDictionary;
-use core_foundation::propertylist::{CFPropertyList, create_with_data, kCFPropertyListImmutable};
 use core_foundation::string::CFString as PlistText;
 use core_foundation::url::CFURL;
 use objc2_app_kit::NSRunningApplication;
@@ -27,6 +22,8 @@ use crate::agent::launchctl::Launchctl;
 use crate::agent::{Label, Launchd, account_home};
 use crate::bundle::{BUILD_IDENTIFIER, RELEASE_IDENTIFIER};
 
+#[path = "control_installed_arguments.rs"]
+mod arguments;
 #[path = "control_installed_listed.rs"]
 mod listed;
 
@@ -47,11 +44,14 @@ pub fn run(identity: &str) -> Result<(), String> {
 fn report(identifier: &str) -> Result<Value, String> {
     let label = Label::parse(identifier)?;
     let folder = account_home()?.join("Library/Application Support/Flightdeck");
-    let plist = folder.join(format!("{identifier}.plist"));
     let held = Launchctl::new()
         .holds(&label)
         .map_err(|error| error.to_string())?;
-    let files = report_files(&plist)?;
+    let apps = report_running(identifier);
+    let files = match apps.first() {
+        Some(pid) => arguments::files(*pid)?,
+        None => None,
+    };
     // Only the app users install records into their own folder unasked.
     let own = (identifier == RELEASE_IDENTIFIER).then(|| folder.join("recording"));
     let recording = match files.or(own) {
@@ -62,7 +62,7 @@ fn report(identifier: &str) -> Result<Value, String> {
     Ok(json!({
         "identifier": identifier,
         "launchd_holds": held,
-        "apps": report_apps(identifier)?,
+        "apps": report_apps(&apps)?,
         "listed": report_listed(identifier)?,
         "recording": recording,
     }))
@@ -82,12 +82,16 @@ fn report_listed(identifier: &str) -> Result<Vec<Value>, String> {
     Ok(entries.collect())
 }
 
-/// Each running copy of the app, with the bundle it runs from and its windows on the screen.
-fn report_apps(identifier: &str) -> Result<Vec<Value>, String> {
+/// The process of each running copy of the app.
+fn report_running(identifier: &str) -> Vec<i32> {
     let identifier = NSString::from_str(identifier);
     let running = NSRunningApplication::runningApplicationsWithBundleIdentifier(&identifier);
-    let apps = running.iter().map(|app| {
-        let pid = app.processIdentifier();
+    running.iter().map(|app| app.processIdentifier()).collect()
+}
+
+/// Each running copy of the app, with the bundle it runs from and its windows on the screen.
+fn report_apps(running: &[i32]) -> Result<Vec<Value>, String> {
+    let apps = running.iter().map(|&pid| {
         let bundle = report_apps_bundle(pid);
         Ok(json!({
             "pid": pid,
@@ -150,40 +154,6 @@ fn windows(pid: i32) -> Result<Vec<Value>, String> {
         Some(json!({"width": side("Width"), "height": side("Height")}))
     });
     Ok(windows.collect())
-}
-
-/// The files the agent's `plist` has it record into. None where there is no plist, or it names
-/// none, as an app that records into its user's own.
-fn report_files(plist: &Path) -> Result<Option<PathBuf>, String> {
-    let bytes = match std::fs::read(plist) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("{}: {error}", plist.display())),
-    };
-    let unread = || format!("{} is no agent's plist", plist.display());
-    let program = report_files_program(&bytes).ok_or_else(unread)?;
-    let mut words = program.iter().skip_while(|word| *word != "--files");
-    Ok(words.nth(1).map(PathBuf::from))
-}
-
-/// The program the plist in `bytes` runs, each argument a word.
-fn report_files_program(bytes: &[u8]) -> Option<Vec<String>> {
-    let data = CFData::from_buffer(bytes);
-    let (plist, _) = create_with_data(data, kCFPropertyListImmutable).ok()?;
-    // SAFETY: the plist was created for the caller, which owns it.
-    let plist = unsafe { CFPropertyList::wrap_under_create_rule(plist) };
-    let plist = plist.downcast_into::<PlistDictionary>()?;
-    let key = PlistText::from_static_string("ProgramArguments");
-    let program = plist.find(key.as_CFTypeRef())?;
-    // SAFETY: the dictionary holds the value, which the get rule retains.
-    let program = unsafe { PlistValue::wrap_under_get_rule(*program) };
-    let program = program.downcast::<PlistArray>()?;
-    let words = program.iter().map(|word| {
-        // SAFETY: the array holds the value, which the get rule retains.
-        let word = unsafe { PlistValue::wrap_under_get_rule(*word) };
-        word.downcast::<PlistText>().map(|word| word.to_string())
-    });
-    words.collect()
 }
 
 /// How far the recording at `files` has come, in the seconds since its newest.
