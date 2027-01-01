@@ -389,9 +389,17 @@ keys visible with a partial list warning.
 System power is what the SMC's own total, `PSTR` in watts, shows a second later, which is
 the adapter's power, `PDTR` in watts, less what the battery takes, `B0AP` in milliwatts. A tick
 reads all three and records the difference where the total is what the difference of the second
-before was, and the total itself otherwise, so a Mac with no battery records `PSTR`. Fan slot N
-uses `FNAc` in RPM with N replaced by the decimal slot number. Zero watts and a stopped fan are
-valid measurements.
+before was, and the total itself otherwise, so a Mac with no battery records `PSTR`. The SMC
+renews the total and the adapter's power together once a second, and the battery's at another
+place of the second. Measured on an M5 Pro on its adapter, a renewal gives the mean of the second
+that ends with it. So a run [moves its ticks](../collector/src/files_run/alignment.rs) to just
+after the renewals of the total, and a tick's power covers the same second as the work of its
+processes. What span the battery's power covers, which a Mac with no adapter records, was not
+measured. In a recording of Flightdeck 0.8.25 to 0.8.29 the power trails that work by up to a
+second, the same through a run, and in an older one by a second more.
+
+Fan slot N uses `FNAc` in RPM with N replaced by the decimal slot number. Zero watts and a stopped
+fan are valid measurements.
 
 ### Identity, written once a file
 

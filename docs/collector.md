@@ -62,6 +62,8 @@ file of each ended day, and removes up to 4,096 expired files per pass. The read
 the cutoff even while a large cleanup continues. The app reports failures and outstanding
 work from the [latest pass](recording-format.md#retention). A separate diagnostic thread
 writes reports from a bounded queue, so a blocked destination cannot stop acquisition.
+Another [watches for the moment](../collector/src/smc/renewal.rs) at which the SMC renews the Mac's
+power, for about a second as the run starts, after a sleep and every ten minutes.
 Where the app asks, one more thread reads the standard input the app holds
 open and stops the run when it ends. Two marker children bracket a run. Their PIDs
 give an estimate of starts after subtracting the PIDs already live at the first scan.
@@ -136,9 +138,13 @@ The writer syncs each page in a private directory. Once the event count matches
 the sweep, it syncs the directory and renames it to publish the sweep. If a page
 write or sync fails before publication, the next startup discards the pending pages.
 
-Each tick has an absolute deadline, a whole number of seconds after the run started, on
-`mach_continuous_time`. That clock keeps counting while the Mac sleeps, so a sleep shows up
-as slipped ticks rather than as a pause in the clock. The collector registers the deadline as
+Each tick has an absolute deadline on `mach_continuous_time`, a second after the one before.
+That clock keeps counting while the Mac sleeps, so a sleep shows up as slipped ticks rather than as
+a pause in the clock. The first tick falls due as the run starts. The ticks after it
+[move](../collector/src/files_run/alignment.rs), by a tenth of a second each at most, until they
+fall due just after the SMC renews the Mac's power, whose readings each cover the second before
+([recording-format.md](recording-format.md#device-and-sensor-evidence)). Of the two ways there
+they take the one that leaves no wall second without a tick. The collector registers the deadline as
 a kqueue timer and sleeps in `kevent` until it fires. The acquisition thread uses no CPU
 while asleep. The diagnostic writer may still be delivering a report.
 
@@ -680,6 +686,8 @@ which the app reads (`collector/src/files/told.rs`).
 - `collector/src/main.rs`: the process's start, its options and its exit status.
 - `collector/src/files_run.rs`: the run: the acquisition loop, the seal thread and the report.
 - `collector/src/schedule.rs`: the deadline of each tick.
+- `collector/src/files_run/alignment.rs` and `smc/renewal.rs`: where in the second the ticks fall
+  due.
 - `collector/src/collector.rs`: the order of a tick's reads, the sources and their fixed
   capacities.
 - `collector/src/tracker.rs`: the kqueue watches, rescans and exit reads.

@@ -6,7 +6,10 @@ use crate::push_without_growing;
 
 use draw::{Draw, Parts};
 
+pub use renewal::RenewalWatch;
+
 mod draw;
+mod renewal;
 
 pub struct Smc {
     controller: Option<Controller>,

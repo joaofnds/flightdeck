@@ -26,6 +26,7 @@ use collector::processes;
 use collector::recording::retention_reading as reading;
 use collector::run_report::{self, Mark, MarkerChild, Markers, Span};
 use collector::schedule::Schedule;
+use collector::smc::RenewalWatch;
 use collector::tracker::EVENTS_PER_TICK_MAX;
 use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::build_process::Pace;
@@ -39,8 +40,10 @@ use recording_files::lifecycle::{
 use recording_files::second::Second;
 
 use crate::stop;
+use alignment::Alignment;
 use seal_clock::SealClock;
 
+mod alignment;
 #[cfg(feature = "incident-probe")]
 mod benchmark;
 mod checkpoint;
@@ -626,7 +629,9 @@ impl Acquisition {
         mut stop_after_append: impl FnMut(&mut Collector) -> bool,
     ) -> io::Result<()> {
         let timebase = checkpoints.timebase;
-        let schedule = Schedule::starting_now(timebase.ticks(TICK_PERIOD_NS)?)?;
+        let mut schedule = Schedule::starting_now(timebase.ticks(TICK_PERIOD_NS)?)?;
+        let mut alignment = Alignment::new(timebase)?;
+        let renewals = RenewalWatch::start(timebase)?;
         let mut tick = 1;
         for _step in 0..u64::MAX {
             let Some(recorded) = self.record_tick(
@@ -657,6 +662,11 @@ impl Acquisition {
             // first so no later write can extend shutdown by another tick.
             if stop_after_append(collector) && collector.finish_when_drained()? {
                 return Ok(());
+            }
+            let times = collector::recording::observation_times(timebase)?;
+            alignment.ease(&mut schedule, recorded.tick, renewals.take(), &times)?;
+            if alignment.looks(&recorded, tick) {
+                renewals.ask();
             }
             tick = recorded.following;
         }
