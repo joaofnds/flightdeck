@@ -9,7 +9,7 @@ use crate::bounds::SECONDS_MAX;
 use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::level::Level;
 use crate::machine::Kind;
-use crate::minute::OwnerRows;
+use crate::minute::{OwnerRows, Row};
 use crate::open_file::OpenTables;
 use crate::read::question::{Question, Ranking};
 use crate::read::{SECOND_NS, minute_seconds};
@@ -191,19 +191,29 @@ impl RowNumbers {
     ) -> Result<(), Refusal> {
         for &(_, counts) in counted {
             match counts {
-                Counts::Process(process) => (rows.processes).each(
-                    process,
-                    measure.readings,
-                    |second, usage, attribution| {
-                        self.process_add(&mut seconds[second], usage, attribution, measure)
-                    },
-                )?,
+                Counts::Process(process) => {
+                    let readings = (measure.readings, measure.without_last);
+                    (rows.processes).each(process, readings, |second, row| {
+                        let one = &mut seconds[second];
+                        match row {
+                            Row::Whole(read) => one.second.read_add(read),
+                            Row::Withheld(usage, attribution) => {
+                                self.process_add(one, usage, attribution, measure)
+                            }
+                        }
+                    })?;
+                }
                 Counts::Coalition(_) if measure.coalition_readings.is_empty() => {}
-                Counts::Coalition(coalition) => (rows.coalitions).each(
-                    coalition,
-                    measure.coalition_readings,
-                    |second, usage, _| coalition_row_add(&mut seconds[second], usage, measure),
-                )?,
+                Counts::Coalition(coalition) => {
+                    let readings = (measure.coalition_readings, measure.without_last);
+                    (rows.coalitions).each(coalition, readings, |second, row| {
+                        let one = &mut seconds[second];
+                        match row {
+                            Row::Whole(read) => one.second.read_add(read),
+                            Row::Withheld(usage, _) => coalition_row_add(one, usage, measure),
+                        }
+                    })?;
+                }
             }
         }
         Ok(())

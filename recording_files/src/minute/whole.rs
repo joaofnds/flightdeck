@@ -34,7 +34,7 @@ use crate::varint::Cursor;
 use crate::{ReadError, Refusal};
 
 mod owner_rows;
-pub(crate) use owner_rows::{OwnerRows, RowReadings};
+pub(crate) use owner_rows::{OwnerRows, Row, RowReadings};
 
 const MINUTE_NS: u64 = 60_000_000_000;
 

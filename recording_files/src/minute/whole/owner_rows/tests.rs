@@ -1,6 +1,8 @@
 //! The rows a question reads beside those of the whole file, of a minute sealed now and of one
 //! Flightdeck 0.8.17 sealed.
-use super::{OwnerRows, ReadingRows, RowReadings};
+use std::collections::BTreeMap;
+
+use super::{OwnerRows, ReadingRows, Row, RowReadings};
 use crate::minute::ids::Column;
 use crate::minute::{MinuteFile, OLDER_MAGIC, RowKind};
 use crate::open_file::DecodedFile;
@@ -171,16 +173,31 @@ fn rows_of_readings<const READINGS: usize>(
     owners: usize,
     readings: &[usize],
 ) -> Rows<READINGS> {
-    let mut read = Vec::new();
+    let mut read = BTreeMap::new();
     for owner in 0..u32::try_from(owners).unwrap() {
-        rows.each(owner, readings, |second, usage, attribution| {
-            read.push((second, owner, *usage, attribution));
-            Ok(())
-        })
-        .unwrap();
+        for &reading in readings {
+            rows.each(owner, (&[reading], false), |second, row| {
+                let (usage, attribution) = read
+                    .entry((second, owner))
+                    .or_insert((Usage::read([0; READINGS]), Attribution::App));
+                match row {
+                    Row::Whole(value) => usage.values[reading] = value,
+                    Row::Withheld(one, counts_for) => {
+                        usage.values[reading] = one.values[reading];
+                        if let Some(absence) = one.absences[reading] {
+                            usage.withhold(reading, absence);
+                        }
+                        *attribution = counts_for;
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
     }
-    read.sort_by_key(|&(second, owner, ..)| (second, owner));
-    read
+    let rows = read.into_iter();
+    rows.map(|((second, owner), (usage, attribution))| (second, owner, usage, attribution))
+        .collect()
 }
 
 /// The rows of the file decoded whole, none where it was refused.

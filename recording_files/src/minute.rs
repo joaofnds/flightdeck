@@ -33,7 +33,7 @@ pub use encode::MinuteEncoder;
 pub use members::Observed;
 pub use older::{OLDER_MAGIC, ids as older_ids};
 pub use rows::RowKind;
-pub(crate) use whole::{OwnerRows, RowReadings};
+pub(crate) use whole::{OwnerRows, Row, RowReadings};
 
 pub const MINUTE_MAGIC: [u8; 8] = *b"FDMINUT5";
 
@@ -308,18 +308,28 @@ fn readings_add<const READINGS: usize>(
         second.unknown = second.unknown.strict_add(1);
         return Ok(());
     }
-    second.known = second.known.strict_add(1);
+    let read = read_together(|reading| usage.values[reading], (readings, without_last))?;
+    second.read_add(read)
+}
+
+/// What the `readings` whose values `value` gives come to, and where they are `without_last`, the
+/// part of the others the last of them leaves. Each was rounded to a step of its own, so the last
+/// can pass the others by a step, where it leaves nothing.
+#[inline]
+fn read_together(
+    value: impl Fn(usize) -> i64,
+    (readings, without_last): (&[usize], bool),
+) -> Result<i64, Refusal> {
     let (added, taken) = readings.split_at(readings.len().strict_sub(usize::from(without_last)));
     let sum = |readings: &[usize]| {
-        let mut values = readings.iter().map(|&reading| usage.values[reading]);
+        let mut values = readings.iter().map(|&reading| value(reading));
         values.try_fold(0_i64, i64::checked_add).ok_or(Refusal)
     };
-    let mut read = sum(added)?;
-    if without_last {
-        read = read.checked_sub(sum(taken)?).ok_or(Refusal)?.max(0);
+    let read = sum(added)?;
+    if !without_last {
+        return Ok(read);
     }
-    second.known_sum = second.known_sum.checked_add(read).ok_or(Refusal)?;
-    Ok(())
+    Ok(read.checked_sub(sum(taken)?).ok_or(Refusal)?.max(0))
 }
 
 const _: () = assert!(SPANS * 10 == 60);

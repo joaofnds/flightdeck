@@ -8,7 +8,7 @@ use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::minute::ids::Column;
 use crate::minute::rows::{RowKind, RowsPlaced, seconds_of};
 use crate::minute::status::RowStatus;
-use crate::minute::{DETAIL_PREFETCH_BYTES_MAX, MinuteFile};
+use crate::minute::{DETAIL_PREFETCH_BYTES_MAX, MinuteFile, read_together};
 use crate::read_at::ReadAt;
 use crate::second::{Attribution, COALITION_READINGS, PROCESS_READINGS, Usage};
 use crate::summary::Measure;
@@ -128,13 +128,13 @@ impl<const READINGS: usize> ReadingRows<READINGS> {
         usize_from_u32(bitmap.trailing_zeros())..usize_from_u32(end)
     }
 
-    /// Hands `each` the rows of `owner`, each by the index of its second, with its `readings`.
-    /// Every other reading of the row is zero.
+    /// Hands `each` the rows of `owner`, each by the index of its second, with its `readings`, the
+    /// last of which is a part of the others where they are `without_last`.
     pub(crate) fn each(
         &self,
         owner: u32,
-        readings: &[usize],
-        mut each: impl FnMut(usize, &Usage<READINGS>, Attribution) -> Result<(), Refusal>,
+        (readings, without_last): (&[usize], bool),
+        mut each: impl FnMut(usize, Row<'_, READINGS>) -> Result<(), Refusal>,
     ) -> Result<(), Refusal> {
         assert!(
             readings
@@ -143,21 +143,22 @@ impl<const READINGS: usize> ReadingRows<READINGS> {
         );
         let owner = usize_from_u32(owner);
         let start = usize_from_u32(self.starts[owner]);
-        let mut usage = Usage::read([0; READINGS]);
         for (row, second) in (start..).zip(seconds_of(self.placed.presence[owner])) {
+            let status = self.placed.statuses[row];
+            if status.whole() {
+                let value = |reading: usize| self.values[reading][row];
+                each(
+                    second,
+                    Row::Whole(read_together(value, (readings, without_last))?),
+                )?;
+                continue;
+            }
+            let mut usage = Usage::read([0; READINGS]);
             for &reading in readings {
                 usage.values[reading] = self.values[reading][row];
             }
-            let status = self.placed.statuses[row];
-            if status.whole() {
-                each(second, &usage, Attribution::App)?;
-                continue;
-            }
-            each(
-                second,
-                &withheld(usage, status, readings),
-                status.attribution(),
-            )?;
+            let usage = withheld(usage, status, readings);
+            each(second, Row::Withheld(&usage, status.attribution()))?;
         }
         Ok(())
     }
@@ -196,6 +197,13 @@ impl<const READINGS: usize> ReadingRows<READINGS> {
         }
         Ok(())
     }
+}
+
+/// What a row says of the readings asked of it.
+pub(crate) enum Row<'a, const READINGS: usize> {
+    /// It withholds nothing and counts for its App: what the readings come to.
+    Whole(i64),
+    Withheld(&'a Usage<READINGS>, Attribution),
 }
 
 /// `usage` without those of `readings` a row of status `status` withholds.

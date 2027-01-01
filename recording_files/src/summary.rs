@@ -405,6 +405,16 @@ pub struct AppSecond {
     pub unknown: u32,
 }
 
+impl AppSecond {
+    /// Takes in a member that read `read`.
+    #[inline]
+    pub(crate) fn read_add(&mut self, read: i64) -> Result<(), Refusal> {
+        self.known = self.known.strict_add(1);
+        self.known_sum = self.known_sum.checked_add(read).ok_or(Refusal)?;
+        Ok(())
+    }
+}
+
 /// The summary of an App or a process group under one measure over one span. The mean is `sum`
 /// over the span's elapsed time, or its second count for a gauge, less `withheld`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
