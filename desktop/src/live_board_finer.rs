@@ -169,8 +169,6 @@ impl FilesChart {
         let drawn = self
             .app_colors
             .board_apps_finer(&self.graphs, &points, shown, apps)?;
-        // The graphs hold what they draw of the owners, and the page ranks them over its own spans.
-        points.let_owners_go();
         Ok((points, drawn))
     }
 }

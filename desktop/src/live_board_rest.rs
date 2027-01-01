@@ -271,8 +271,7 @@ impl FilesChart {
     }
 
     /// Whether the charts already drawn serve `selection` at `now`, so its read can take the
-    /// readouts' seconds alone. Not once a read of others, left before it ended, let go of the
-    /// owners a second under them ranks.
+    /// readouts' seconds alone.
     pub(super) fn board_rests(&self, selection: &Selection, now: SystemTime) -> bool {
         let Some(rest) = &self.rest else {
             return false;
@@ -287,7 +286,6 @@ impl FilesChart {
             && !self.opening_wake
             && !self.owners.awaited
             && !self.opened.awaits()
-            && self.points.holds_owners()
             && self.read_for_layout()
             && selection.graphs == self.graphs
             && selection.placed == self.placed

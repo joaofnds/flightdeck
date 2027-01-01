@@ -150,19 +150,17 @@ impl MinutesReader {
 
     /// Reads the graphs up to wall second `end`, none where the recording has no reading for them.
     pub(crate) fn read(&mut self, end: u64) -> Result<Option<MinutesRead>, MinutesError> {
+        // The files name each App in every second, so none of those the recorder told can stay.
+        let told = std::mem::take(&mut self.told);
         // Reading on ranks a list of owners for each read of the range. A list for every second
         // of minutes takes longer than all of the seconds afresh.
-        let read_seconds = if self.asked.every_seconds > 1 {
+        let read_seconds = if self.asked.every_seconds > 1 && !told {
             Reader::read_seconds_onward
         } else {
             Reader::read_seconds
         };
         let reaches = end.saturating_sub(self.reach_seconds())..end;
         let points = &mut self.points;
-        if std::mem::take(&mut self.told) {
-            // The files name each App in every second, so none of those held can stay.
-            points.let_owners_go();
-        }
         read_seconds(&mut self.reader, &self.recording, reaches, points)
             .map_err(MinutesError::Read)?;
         self.read_held()

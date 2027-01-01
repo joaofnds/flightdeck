@@ -161,7 +161,6 @@ pub struct Points {
     questions: Vec<Arc<Question>>,
     /// The owners each question asks of each file the read took, over the file's own points.
     owners: Vec<Arc<FileOwners>>,
-    owners_let_go: bool,
     /// The wall seconds the read took, of which the owners' points count.
     seconds: Range<u64>,
 }
@@ -258,7 +257,6 @@ impl Points {
             let_go: BTreeSet::new(),
             questions: Vec::new(),
             owners: Vec::new(),
-            owners_let_go: false,
             seconds: 0..0,
         }
     }
@@ -333,11 +331,7 @@ impl Points {
     ///
     /// Where the points were not made to ask `question` under `measure`.
     pub fn ranked(&self, question: &Question, measure: usize) -> Result<RankedOwners, ReadError> {
-        RankedOwners::of(
-            self.ranking(question, measure),
-            self.owners_held(),
-            &self.seconds,
-        )
+        RankedOwners::of(self.ranking(question, measure), &self.owners, &self.seconds)
     }
 
     /// The owners `question` groups processes into, of wall seconds `seconds`, of those the read
@@ -354,7 +348,7 @@ impl Points {
     ) -> Result<RankedOwners, ReadError> {
         RankedOwners::of(
             self.ranking(question, measure),
-            self.owners_held(),
+            &self.owners,
             &self.read_in(seconds),
         )
     }
@@ -382,7 +376,7 @@ impl Points {
         name: ReadingName,
     ) -> Result<RankedOwners, ReadError> {
         assert!(ranking.question.takes(name.wall_second));
-        let files = self.owners_held().iter().filter(|file| file.read(&name));
+        let files = self.owners.iter().filter(|file| file.read(&name));
         let second = self.read_in(name.wall_second..name.wall_second.strict_add(1));
         RankedOwners::at(ranking, files, &name, &second)
     }
@@ -410,12 +404,7 @@ impl Points {
         ranking: Ranking<'_>,
         drawn: &[(KeyKind, Vec<u8>)],
     ) -> Result<OwnerPoints, ReadError> {
-        OwnerPoints::of(
-            (ranking, self.level),
-            drawn,
-            self.owners_held(),
-            &self.seconds,
-        )
+        OwnerPoints::of((ranking, self.level), drawn, &self.owners, &self.seconds)
     }
 
     /// The most each owner `question` groups processes into read under `measure` over one of the
@@ -436,7 +425,7 @@ impl Points {
     ) -> Result<StretchMeans, ReadError> {
         stretch_means_of(
             self.ranking(question, measure),
-            self.owners_held(),
+            &self.owners,
             (&self.read_in(seconds), stretch_seconds),
         )
     }
@@ -460,7 +449,7 @@ impl Points {
         if question.adds_programs_up() {
             return Ok(vec![None; owners.len()]);
         }
-        highs_of(ranking, owners, self.owners_held(), &self.read_in(seconds))
+        highs_of(ranking, owners, &self.owners, &self.read_in(seconds))
     }
 
     /// The ranking of `question` under `measure`.
@@ -482,11 +471,7 @@ impl Points {
     ///
     /// Where the points were not made to rank the Apps under `measure`.
     pub fn ranked_apps(&self, measure: usize) -> Result<RankedOwners, ReadError> {
-        RankedOwners::of(
-            self.apps_ranking(measure),
-            self.owners_held(),
-            &self.seconds,
-        )
+        RankedOwners::of(self.apps_ranking(measure), &self.owners, &self.seconds)
     }
 
     /// The process groups of the App the points were made to rank the groups of, of the seconds
@@ -496,11 +481,7 @@ impl Points {
     ///
     /// Where the points were not made to rank an App's groups under `measure`.
     pub fn ranked_groups(&self, measure: usize) -> Result<RankedOwners, ReadError> {
-        RankedOwners::of(
-            self.groups_ranking(measure),
-            self.owners_held(),
-            &self.seconds,
-        )
+        RankedOwners::of(self.groups_ranking(measure), &self.owners, &self.seconds)
     }
 
     /// The process groups of the App the points were made to rank the groups of, of wall seconds
@@ -517,7 +498,7 @@ impl Points {
     ) -> Result<RankedOwners, ReadError> {
         RankedOwners::of(
             self.groups_ranking(measure),
-            self.owners_held(),
+            &self.owners,
             &self.read_in(seconds),
         )
     }
@@ -578,7 +559,7 @@ impl Points {
     ) -> Result<RankedOwners, ReadError> {
         RankedOwners::of(
             self.apps_ranking(measure),
-            self.owners_held(),
+            &self.owners,
             &self.read_in(seconds),
         )
     }
@@ -611,7 +592,7 @@ impl Points {
         seconds: Range<u64>,
     ) -> Result<Vec<Option<OwnerHigh>>, ReadError> {
         let ranking = self.apps_ranking(measure);
-        highs_of(ranking, owners, self.owners_held(), &self.read_in(seconds))
+        highs_of(ranking, owners, &self.owners, &self.read_in(seconds))
     }
 
     /// The points under `measure` of the Apps `drawn`, in the order of the chart's lines, and of
@@ -675,26 +656,6 @@ impl Points {
             panic!("the points rank no Apps under measure {measure}");
         };
         ranking
-    }
-
-    /// Lets go of every owner the points rank, whose rows are most of what a read of Apps holds.
-    /// The points rank nobody from then on, until a read fills them again.
-    pub fn let_owners_go(&mut self) {
-        self.owners = Vec::new();
-        self.owners_let_go = true;
-    }
-
-    /// Whether the points still rank the owners their read took.
-    #[must_use]
-    pub fn holds_owners(&self) -> bool {
-        !self.owners_let_go
-    }
-
-    /// The owners each question asks of each file, whose rows a ranking needs, since without them
-    /// it would find that nobody ran.
-    fn owners_held(&self) -> &[Arc<FileOwners>] {
-        assert!(self.holds_owners(), "the points let their owners go");
-        &self.owners
     }
 
     /// Keep the query and its room for another read, releasing every file it held.
@@ -962,7 +923,6 @@ impl Points {
         self.level = level;
         self.seconds = seconds.clone();
         self.owners.clear();
-        self.owners_let_go = false;
         self.places.clear();
         self.disk_scans.clear();
         if let Some(surveys) = &mut self.temperatures {

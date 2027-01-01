@@ -947,7 +947,7 @@ impl RankedOwners {
             // One that was never asked would read as seconds in which nobody ran.
             assert!(stretch.points.asks(question));
             let seconds = stretch.points.read_in(stretch.seconds.clone());
-            (stretch.points.owners_held(), seconds)
+            (&stretch.points.owners, seconds)
         });
         Self::select(ranking, held, None)
     }

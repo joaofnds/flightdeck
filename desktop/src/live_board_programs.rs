@@ -275,17 +275,14 @@ impl Page {
     }
 
     /// The reading `asked` is of and the App to split there, by the charts' own points, none where
-    /// those stand for more than a second each, hold no reading of it, or rank nobody since a read
-    /// of others began.
+    /// those stand for more than a second each or hold no reading of it.
     fn programs_led(
         &self,
         asked: &ProgramsAsked,
     ) -> Result<Option<(ReadingName, AppKeyed)>, ReadError> {
         let measure = asked.measure();
         let Some((second, name)) = asked.second.filter(|_| {
-            self.points.level() == Level::Second
-                && self.points.holds_owners()
-                && self.points.app_measures().contains(&measure)
+            self.points.level() == Level::Second && self.points.app_measures().contains(&measure)
         }) else {
             return Ok(None);
         };

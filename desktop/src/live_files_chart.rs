@@ -2766,7 +2766,6 @@ impl Page {
             || !self.read_since_hidden
             || self.opening_wake
             || self.last_read != LastRead::Succeeded
-            || !self.points.holds_owners()
             || (self.read_second, self.read_by) == (chosen.second, chosen.by)
             || files_point_index(&self.points, &self.reach_seconds, second, None).is_none()
         {
@@ -2803,7 +2802,6 @@ impl Page {
             || self.opening_wake
             || self.last_read != LastRead::Succeeded
             || self.points.level() != Level::Second
-            || !self.points.holds_owners()
             || !self.points_hold(chosen.second)
             // An owner point can pool several ticks. The worker must separate them.
             || chosen.name.is_some_and(|name| self.repeated_second(name.wall_second))

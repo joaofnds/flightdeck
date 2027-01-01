@@ -733,16 +733,14 @@ fn an_opened_recording_gives_its_newest_second_beside_a_long_range(cx: &mut Test
 }
 
 #[gpui::test]
-fn a_read_of_other_charts_first_lets_the_old_rows_go(cx: &mut TestAppContext) {
-    // Goal: the app never holds every App's rows of two sets of charts, which was a large part of
-    // its peak, and a second picked meanwhile waits for the read rather than list no App.
-    // Method: show half an hour, whose points are seconds, then ask for an hour and look at the
-    // points and a pick before that read ends. The next second of the half hour, which reads the
-    // same charts, lets nothing go.
-    let mut board = Board::open(cx, "board-rows-let-go");
-    let half_hour = Range::Last(HALF_HOUR_SECONDS);
+fn a_second_picked_while_other_charts_are_read_is_shown_at_once(cx: &mut TestAppContext) {
+    // Goal: a press on the charts shown never waits for those of the range asked for, whose read
+    // can take seconds.
+    // Method: show half an hour, whose points are seconds, ask for an hour, and before that read
+    // ends pick a second and read what the table lists of it.
+    let mut board = Board::open(cx, "board-picked-while-read");
     board.page.update(&mut board.context, |page, cx| {
-        page.set_range(half_hour, cx);
+        page.set_range(Range::Last(HALF_HOUR_SECONDS), cx);
     });
     board.context.run_until_parked();
     let pick = Chosen {
@@ -751,59 +749,25 @@ fn a_read_of_other_charts_first_lets_the_old_rows_go(cx: &mut TestAppContext) {
         by: ChosenBy::Hold,
     };
 
-    let kept = board.page.update(&mut board.context, |page, cx| {
-        page.files_chart_read(cx);
-        page.files_chart.as_ref().unwrap().points.holds_owners()
-    });
-    board.context.run_until_parked();
-    let let_go = board.page.update(&mut board.context, |page, cx| {
+    let listed = board.page.update(&mut board.context, |page, cx| {
         page.set_range(Range::Last(HOUR_SECONDS), cx);
         let chart = page.files_chart.as_mut().unwrap();
-        (
-            chart.points.holds_owners(),
-            chart.points.count(),
-            chart.select_in_range(&pick),
-        )
+        let shown = chart.select_in_range(&pick);
+        let table = chart.board.second.as_ref().unwrap();
+        (shown, table.second, table.apps.len())
     });
-    board.context.run_until_parked();
 
-    assert!(kept);
-    assert_eq!(let_go, (false, 61, false));
-    assert_eq!(board.names(), ["Steady"]);
+    assert_eq!(listed, (true, Some(MORNING + 30), 1));
+    board.context.run_until_parked();
     board.close();
 }
 
 #[gpui::test]
-fn moving_to_another_dashboard_first_lets_the_old_rows_go(cx: &mut TestAppContext) {
-    // Goal: the app never holds every App's rows of two dashboards, though both show the same
-    // seconds and draw from one catalogue of graphs.
-    // Method: show half an hour, turn to the Memory dashboard, begin its read as moving there does
-    // and look at the points held before that read ends.
-    let mut board = Board::open(cx, "board-rows-left");
-    let half_hour = Range::Last(HALF_HOUR_SECONDS);
-    board.page.update(&mut board.context, |page, cx| {
-        page.set_range(half_hour, cx);
-    });
-    board.context.run_until_parked();
-
-    let held = board.page.update(&mut board.context, |page, cx| {
-        page.switch_route("memory-dashboard");
-        page.files_chart_read(cx);
-        page.files_chart.as_ref().unwrap().points.holds_owners()
-    });
-    board.context.run_until_parked();
-
-    assert!(!held);
-    assert_eq!(board.names(), ["Steady"]);
-    board.close();
-}
-
-#[gpui::test]
-fn a_dashboard_returned_to_before_another_was_read_is_read_again(cx: &mut TestAppContext) {
-    // Goal: charts whose rows were let go never pass for charts at rest, since a list of programs
-    // at the second held ranks those rows, which ended the app.
+fn a_dashboard_returned_to_before_another_was_read_lists_its_programs(cx: &mut TestAppContext) {
+    // Goal: a turn to another page and back before it was read leaves the page as it was, a list
+    // of programs at the second held included, which once ended the app.
     // Method: hold a second of half an hour as the table lists programs, begin the read of the
-    // Memory dashboard, return before it ends, and look at the rows and the points then held.
+    // Memory dashboard, return before it ends, and read the rows.
     let mut board = Board::open(cx, "board-rows-returned");
     board.page.update(&mut board.context, |page, cx| {
         page.set_range(Range::Last(HALF_HOUR_SECONDS), cx);
@@ -815,16 +779,13 @@ fn a_dashboard_returned_to_before_another_was_read_is_read_again(cx: &mut TestAp
         .page
         .read_with(&board.context, |page, _| page.request.route.clone());
 
-    let held = board.page.update(&mut board.context, |page, cx| {
+    board.page.update(&mut board.context, |page, cx| {
         page.switch_route("memory-dashboard");
         page.files_chart_read(cx);
         page.switch_route(&route);
-        page.files_chart.as_ref().unwrap().points.holds_owners()
     });
     board.context.run_until_parked();
 
-    assert!(!held);
-    assert!(board.points().holds_owners());
     assert_eq!(board.names(), ["Steady"]);
     board.close();
 }

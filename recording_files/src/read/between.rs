@@ -34,11 +34,10 @@ pub struct Newest<'a> {
 }
 
 impl Points {
-    /// The newest second these hold, none where they hold none or let go of who ran in it.
+    /// The newest second these hold, none where they hold none.
     pub fn newest(&self) -> Result<Option<Newest<'_>>, ReadError> {
         let index = self.count().checked_sub(1);
-        let goes_on = self.level == Level::Second && self.holds_owners();
-        let Some(index) = index.filter(|_| goes_on) else {
+        let Some(index) = index.filter(|_| self.level == Level::Second) else {
             return Ok(None);
         };
         let place = self.places[index];
@@ -48,7 +47,7 @@ impl Points {
         let mut apps = Vec::new();
         let questions = self.questions.iter().filter(|question| by_app(question));
         for &measure in questions.flat_map(|question| question.measures()) {
-            let files = self.owners_held().iter().filter(|file| file.read(&name));
+            let files = self.owners.iter().filter(|file| file.read(&name));
             let ranking = self.apps_ranking(measure);
             apps.push((measure, TickSums::of(ranking, files, (name.tick, &second))?));
         }
@@ -107,7 +106,7 @@ impl Newest<'_> {
                     between.owners.push(Arc::new(owners));
                 }
             } else {
-                let owners = held.owners_held().iter();
+                let owners = held.owners.iter();
                 let owners = owners.filter(|file| file.answers(question) && file.reaches(second));
                 between.owners.extend(owners.cloned());
             }

@@ -53,10 +53,7 @@ impl Points {
     #[must_use]
     pub fn goes_on_from(&self) -> Option<ReadingName> {
         let newest = self.places.last()?.name();
-        let whole = self.level == Level::Second
-            && self.holds_owners()
-            && !self.incomplete()
-            && !self.different_facts;
+        let whole = self.level == Level::Second && !self.incomplete() && !self.different_facts;
         let every_second = self
             .questions
             .iter()
