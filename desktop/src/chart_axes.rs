@@ -185,18 +185,16 @@ pub(crate) fn tick_times(ticks: &[(f32, u64)]) -> Vec<(f32, String)> {
         .collect()
 }
 
-/// The ticks at least this far apart name the day at midnight.
-const DAY_NAMED_INTERVAL: u64 = 3_600;
-
 /// The clock label of the tick at `second` among ticks `interval` seconds apart, with seconds where
-/// some fall between two minutes. It is a day where they are days apart, and at midnight where they
-/// are hours apart, since the hours of several days read alike.
+/// some fall between two minutes. It is a day where they are days apart, and at midnight however
+/// close they are, since a wide graph has closer ticks than a narrow one beside it and the two name
+/// one second alike.
 pub(crate) fn tick_label(second: u64, interval: u64) -> String {
     let Some(parts) = local_parts(second) else {
         return "Unavailable".into();
     };
     let midnight = (parts.tm_hour, parts.tm_min, parts.tm_sec) == (0, 0, 0);
-    if interval >= DAY || (midnight && interval >= DAY_NAMED_INTERVAL) {
+    if interval >= DAY || midnight {
         return day_month(&parts);
     }
     clock_text(&parts, !interval.is_multiple_of(60))
@@ -718,9 +716,11 @@ mod tests {
     }
 
     #[test]
-    fn a_tick_at_midnight_names_its_day_among_ticks_an_hour_or_more_apart() {
-        // Goal: an axis over several days says where each begins, which its hours repeat.
-        // Method: label four days, a day and an hour, each across the same local midnight.
+    fn a_tick_at_midnight_names_its_day_however_close_the_ticks_are() {
+        // Goal: an axis over several days says where each begins, which its hours repeat, and a
+        // wide graph names midnight as the narrow one beside it does, whose ticks are further
+        // apart. Method: label four days, a day, an hour and a minute, each across the same local
+        // midnight.
         let midnight = day_start(1_767_100_000);
         let day = [tick_label(midnight, DAY)];
         let label_at_midnight = |first: u64, span: u64| {
@@ -732,7 +732,8 @@ mod tests {
 
         assert_eq!(label_at_midnight(midnight - DAY, 4 * DAY), day);
         assert_eq!(label_at_midnight(midnight - DAY / 2, DAY), day);
-        assert_eq!(label_at_midnight(midnight - 1_800, 3_600), ["00:00"]);
+        assert_eq!(label_at_midnight(midnight - 1_800, 3_600), day);
+        assert_eq!(label_at_midnight(midnight - 30, 60), day);
     }
 
     #[test]
