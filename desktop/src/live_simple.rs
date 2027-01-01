@@ -202,6 +202,18 @@ pub(crate) struct When {
     pub(crate) young: Option<u64>,
 }
 
+impl When {
+    /// What tells of a state over it: `past`, or `perfect` over a time that still goes on from
+    /// where it began, as "since the recording began" does.
+    fn verb(&self, past: &'static str, perfect: &'static str) -> &'static str {
+        if self.words.starts_with("since ") {
+            perfect
+        } else {
+            past
+        }
+    }
+}
+
 /// What the page reads to say what happened.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Readings {
@@ -357,6 +369,7 @@ pub(crate) fn busiest(lines: &[Heard]) -> Option<(String, f32)> {
 
 fn by_app(part: Part, readings: &Readings) -> Spoken {
     let when = &readings.when.words;
+    let was = readings.when.verb("was", "has been");
     let Some(stack) = Stack::of(&readings.lines) else {
         return unread(readings);
     };
@@ -373,14 +386,14 @@ fn by_app(part: Part, readings: &Readings) -> Spoken {
     }
     if part == Part::Processor && value < QUIET_PERCENT {
         return Spoken {
-            headline: format!("The Mac was quiet {when}"),
+            headline: format!("The Mac {was} quiet {when}"),
             lines: vec![whole_line, vec!["No single app used much.".into()]],
         };
     }
     if value == 0.0 {
         let idle = match part {
-            Part::Power => "The Mac drew no power",
-            _ => "The disk was idle",
+            Part::Power => "The Mac drew no power".to_owned(),
+            _ => format!("The disk {was} idle"),
         };
         return Spoken {
             headline: format!("{idle} {when}"),
@@ -587,11 +600,12 @@ fn graphics(readings: &Readings) -> Spoken {
         return unread(readings);
     };
     let average = if when.second { "" } else { " on average" };
+    let were = when.verb("were", "have been");
     let headline = if value == 0.0 {
-        format!("Graphics were idle {}", when.words)
+        format!("Graphics {were} idle {}", when.words)
     } else {
         let busy = Format::Percent.reading(Some(value));
-        format!("Graphics were {busy} busy{average} {}", when.words)
+        format!("Graphics {were} {busy} busy{average} {}", when.words)
     };
     let mut first = Vec::new();
     first.extend(missed(readings, line));
@@ -804,8 +818,9 @@ pub(crate) fn flow_note(format: Format, whole: Option<f32>, when: &When) -> [Str
 }
 
 fn unread(readings: &Readings) -> Spoken {
+    let was = readings.when.verb("was", "has been");
     Spoken {
-        headline: format!("Nothing was recorded {}", readings.when.words),
+        headline: format!("Nothing {was} recorded {}", readings.when.words),
         lines: vec![vec![
             "There is no reading for this time, which is not the same as zero.".into(),
         ]],

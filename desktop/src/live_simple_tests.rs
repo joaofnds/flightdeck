@@ -347,6 +347,35 @@ mod by_app {
     }
 
     #[test]
+    fn a_time_that_still_goes_on_is_told_as_one() {
+        // Goal: the first sentence a new user reads is one a person would say.
+        // Method: a quiet processor, an idle disk, both kinds of graphics and a part with no
+        // reading, each since the recording began.
+        let headline = |part, lines| {
+            let mut readings = readings(lines);
+            readings.when.words = "since the recording began".into();
+            let Spoken { headline, .. } = spoken(part, &readings);
+            headline.replace(" since the recording began", ".")
+        };
+        let idle = || stack(&[("node", 0.0)], 0.0, 0.0);
+
+        assert_eq!(headline(Part::Processor, idle()), "The Mac has been quiet.");
+        assert_eq!(headline(Part::Disk, idle()), "The disk has been idle.");
+        assert_eq!(
+            headline(Part::Graphics, vec![heard("Graphics", 0.0)]),
+            "Graphics have been idle."
+        );
+        assert_eq!(
+            headline(Part::Graphics, vec![heard("Graphics", 9.0)]),
+            "Graphics have been 9.0% busy on average."
+        );
+        assert_eq!(
+            headline(Part::Network, Vec::new()),
+            "Nothing has been recorded."
+        );
+    }
+
+    #[test]
     fn an_idle_disk_is_idle_and_not_missing() {
         // Goal: a measured zero has words of its own. Method: a disk that moved nothing.
         let idle = readings(stack(&[("node", 0.0)], 0.0, 0.0));
