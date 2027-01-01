@@ -7,6 +7,12 @@ use std::time::{Duration, Instant};
 /// The generated process that reaches the peak, by its boot and its kernel ID.
 const PROCESS: &str = "00000000000000000000000000000001:1";
 
+/// How long the page rests before each timed action, so that none waits for the last.
+const SETTLED: Duration = Duration::from_millis(200);
+
+/// How far before the second of a timed hover the pointer comes from.
+const HOVER_FROM_SECONDS: u64 = 180;
+
 pub(super) fn exercise(
     suite: &Suite<'_>,
     mode: &str,
@@ -262,7 +268,7 @@ fn interactions(
             let second =
                 suite.end - minutes * (8 + u64::try_from(trial).map_err(io::Error::other)?);
             let mut measure = |name: &str, command: &str| {
-                sleep(Duration::from_millis(200));
+                sleep(SETTLED);
                 let series = format!("{route}_{minutes}_{name}");
                 let times = samples.entry(series.clone()).or_insert_with(Vec::new);
                 let elapsed = match measure_action(suite, command, route, second) {
@@ -300,9 +306,6 @@ fn interactions(
             } else {
                 "board-memory"
             };
-            // A gliding chart draws itself where its glide ends once the pointer arrives, which
-            // can put the next second under it, so let the pointer arrive before the first.
-            suite.ask(&format!("hover {panel} {}", second - minutes * 3))?;
             measure("first_hover", &format!("hover {panel} {second}"));
             measure(
                 "second_hover",
@@ -315,19 +318,10 @@ fn interactions(
 }
 
 fn measure_action(suite: &Suite<'_>, action: &str, route: &str, second: u64) -> io::Result<f64> {
-    let reply = suite.ask(action)?;
-    if action.starts_with("hover ") {
-        let id = reply["hover_id"]
-            .as_u64()
-            .ok_or_else(|| io::Error::other("no hover"))?;
-        let requested = action
-            .split_whitespace()
-            .last()
-            .and_then(|s| s.parse::<u64>().ok())
-            .ok_or_else(|| io::Error::other("no requested hover second"))?;
-        let report = suite.wait("hovers", hover_reported(id))?;
-        return hover_time(&report, id, route, requested);
+    if let Some(place) = action.strip_prefix("hover ") {
+        return hover_taken(|| measure_hover(suite, place, route));
     }
+    let reply = suite.ask(action)?;
     let sample = &reply["sample"];
     require(
         sample["route"] == route
@@ -347,6 +341,37 @@ fn measure_action(suite: &Suite<'_>, action: &str, route: &str, second: u64) -> 
         .ok_or_else(|| io::Error::other("missing CPU frame"))
 }
 
+/// What `hover` gives of a hover, which is taken once more where it ended before its readings
+/// came, since a new second on a page that follows the Mac moves the graph under the pointer.
+fn hover_taken(mut hover: impl FnMut() -> io::Result<Option<f64>>) -> io::Result<f64> {
+    for _ in 0..2 {
+        if let Some(time) = hover()? {
+            return Ok(time);
+        }
+    }
+    Err(io::Error::other(
+        "two hovers in a row ended before their readings came",
+    ))
+}
+
+/// Times a move of the pointer to `place`, a graph and a second of it, from a little before it.
+fn measure_hover(suite: &Suite<'_>, place: &str, route: &str) -> io::Result<Option<f64>> {
+    let (panel, second) = place
+        .split_once(' ')
+        .and_then(|(panel, second)| Some((panel, second.parse::<u64>().ok()?)))
+        .ok_or_else(|| io::Error::other("no requested hover second"))?;
+    // A gliding chart draws itself where its glide ends once the pointer arrives, which can put
+    // the next second under it, so let the pointer arrive before the move that is timed.
+    suite.ask(&format!("hover {panel} {}", second - HOVER_FROM_SECONDS))?;
+    sleep(SETTLED);
+    let reply = suite.ask(&format!("hover {place}"))?;
+    let id = reply["hover_id"]
+        .as_u64()
+        .ok_or_else(|| io::Error::other("no hover"))?;
+    let report = suite.wait("hovers", hover_reported(id))?;
+    hover_time(&report, id, route, second)
+}
+
 // A hover enters the history only once, even when it ended before the read.
 fn hover_reported(id: u64) -> impl Fn(&Value) -> bool {
     move |report| hover(report, id).is_some()
@@ -359,15 +384,14 @@ fn hover(report: &Value, id: u64) -> Option<&Value> {
         .find(|h| h["hover_id"] == id)
 }
 
-fn hover_time(report: &Value, id: u64, route: &str, second: u64) -> io::Result<f64> {
+/// How long hover `id` took, none where it ended before its readings came or they failed.
+fn hover_time(report: &Value, id: u64, route: &str, second: u64) -> io::Result<Option<f64>> {
     let hit = hover(report, id).ok_or_else(|| io::Error::other("no matching hover"))?;
     require(
         hit["route"] == route && hit["second"] == second,
         &format!("hover landed on {} at {}", hit["route"], hit["second"]),
     )?;
-    hit["complete_ms"]
-        .as_f64()
-        .ok_or_else(|| io::Error::other(format!("hover {id} ended early or its read failed")))
+    Ok(hit["complete_ms"].as_f64())
 }
 
 fn motion(suite: &Suite<'_>, pid: u32, result: &mut Value) -> io::Result<()> {
@@ -471,16 +495,47 @@ mod tests {
             {"hover_id":3, "route":"apps-dashboard", "second":18, "complete_ms":null}
         ]});
         assert_eq!(
-            hover_time(&history, 4, "everything", 19).unwrap().to_bits(),
-            7_f64.to_bits()
+            hover_time(&history, 4, "everything", 19)
+                .unwrap()
+                .map(f64::to_bits),
+            Some(7_f64.to_bits())
         );
         assert!(hover_time(&history, 4, "apps-dashboard", 19).is_err());
         assert!(hover_time(&history, 4, "everything", 18).is_err());
         assert!(hover_reported(3)(&history));
         assert!(!hover_reported(2)(&history));
-        let ended = hover_time(&history, 3, "apps-dashboard", 18).unwrap_err();
-        assert_eq!(ended.to_string(), "hover 3 ended early or its read failed");
+        assert_eq!(
+            hover_time(&history, 3, "apps-dashboard", 18)
+                .unwrap()
+                .map(f64::to_bits),
+            None
+        );
         assert!(hover_time(&history, 2, "apps-dashboard", 18).is_err());
+    }
+
+    #[test]
+    fn a_hover_that_a_new_second_ends_is_taken_once_more() {
+        // A new second moves the graph under a pointer at rest, which ends the hover of the last.
+        // Give no time for the first hover and one for the second, and expect the second's.
+        let mut hovers = [None, Some(12.0)].into_iter();
+
+        let time = hover_taken(|| Ok(hovers.next().unwrap())).unwrap();
+
+        assert_eq!(time.to_bits(), 12_f64.to_bits());
+    }
+
+    #[test]
+    fn a_hover_that_never_gets_its_readings_is_a_miss() {
+        // Two in a row end for a reason other than the second that came. Give no time for either,
+        // and expect the error that counts as a miss.
+        let mut hovers = [None, None].into_iter();
+
+        let miss = hover_taken(|| Ok(hovers.next().unwrap())).unwrap_err();
+
+        assert_eq!(
+            miss.to_string(),
+            "two hovers in a row ended before their readings came"
+        );
     }
 
     #[test]
