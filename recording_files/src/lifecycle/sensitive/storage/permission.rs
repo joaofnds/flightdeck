@@ -1,15 +1,17 @@
 //! A minute archive cannot authorize itself. Only opt-in creates the separate
 //! permission file. A writer may replace its access marker, never this file.
 use super::{
-    Directory, Error, File, Layout, Name, RecordingLock, Source, Storage, crc32c, file_sync,
-    owned_private,
+    DEVICE, Directory, Error, File, Layout, Name, RecordingLock, Source, Storage, crc32c,
+    file_sync, owned_private,
 };
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
-const PERMISSION_BYTES: usize = 57;
+/// Everything a permission holds but its checksum.
+const FIELDS: usize = 53;
+const PERMISSION_BYTES: usize = FIELDS + 4;
 // This bit is set only by a Settings opt-in. The same directory inode
 // moved from a trial must never authorize recording every process.
 const SETTINGS: u8 = 16;
@@ -170,13 +172,13 @@ impl Storage {
 }
 
 // The identity includes source, layout and the parent's device and inode.
-fn permission_bytes(
+fn permission_fields(
     parent: &Directory,
     identity: &[u8; 17],
     recording: Option<Recording>,
     grant: u128,
-) -> Result<[u8; PERMISSION_BYTES], Error> {
-    let mut bytes = [0; PERMISSION_BYTES];
+) -> Result<[u8; FIELDS], Error> {
+    let mut bytes = [0; FIELDS];
     bytes[..17].copy_from_slice(identity);
     bytes[17..21].copy_from_slice(&parent.file().metadata()?.uid().to_le_bytes());
     bytes[21..37].copy_from_slice(&grant.to_le_bytes());
@@ -188,9 +190,15 @@ fn permission_bytes(
         bytes[37..45].copy_from_slice(&device.to_le_bytes());
         bytes[45..53].copy_from_slice(&inode.to_le_bytes());
     }
-    let check = crc32c(&bytes[..53]);
-    bytes[53..].copy_from_slice(&check.to_le_bytes());
     Ok(bytes)
+}
+
+/// Whether two permissions agree on everything but the devices of the parent and the recording,
+/// which macOS can number anew when the Mac restarts.
+fn same_permission(saved: &[u8; FIELDS], expected: &[u8; FIELDS]) -> bool {
+    saved[..DEVICE.start] == expected[..DEVICE.start]
+        && saved[DEVICE.end..37] == expected[DEVICE.end..37]
+        && saved[45..] == expected[45..]
 }
 
 fn permission(
@@ -199,11 +207,12 @@ fn permission(
     identity: &[u8; 17],
     recording: Option<Recording>,
 ) -> Result<Option<(File, u128)>, Error> {
-    let Some((file, bytes)) = read(parent, &source.permission_name())? else {
+    let Some((file, saved)) = read(parent, &source.permission_name())? else {
         return Ok(None);
     };
-    let grant = super::wide(&bytes[21..37]);
-    if grant == 0 || bytes != permission_bytes(parent, identity, recording, grant)? {
+    let grant = super::wide(&saved[21..37]);
+    let expected = permission_fields(parent, identity, recording, grant)?;
+    if grant == 0 || !same_permission(&saved, &expected) {
         return Ok(None);
     }
     Ok(Some((file, grant)))
@@ -218,12 +227,9 @@ impl Storage {
             .parent
             .create_file(&self.source.permission_name())?;
         self.private(&file)?;
-        file.write_all(&permission_bytes(
-            &self.lock.parent,
-            &self.identity,
-            self.recording,
-            grant,
-        )?)?;
+        let fields = permission_fields(&self.lock.parent, &self.identity, self.recording, grant)?;
+        file.write_all(&fields)?;
+        file.write_all(&crc32c(&fields).to_le_bytes())?;
         file_sync(&file)?;
         self.lock.parent.sync()?;
         Ok(())
@@ -256,7 +262,7 @@ impl<Guard> Storage<Guard> {
         Ok(Some(Permission {
             parent: self.lock.parent.duplicate()?,
             source: self.source,
-            expected: permission_bytes(&self.lock.parent, &self.identity, self.recording, grant)?,
+            expected: permission_fields(&self.lock.parent, &self.identity, self.recording, grant)?,
             recording: self.recording,
         }))
     }
@@ -265,7 +271,7 @@ impl<Guard> Storage<Guard> {
 pub(in crate::lifecycle::sensitive) struct Permission {
     parent: Directory,
     source: Source,
-    expected: [u8; PERMISSION_BYTES],
+    expected: [u8; FIELDS],
     recording: Option<Recording>,
 }
 
@@ -288,13 +294,13 @@ impl Permission {
 
     pub(in crate::lifecycle::sensitive) fn valid(&self) -> Result<bool, Error> {
         Ok(read(&self.parent, &self.source.permission_name())?
-            .is_some_and(|(_, bytes)| bytes == self.expected)
+            .is_some_and(|(_, saved)| same_permission(&saved, &self.expected))
             && recording(&self.parent)? == self.recording)
     }
 }
 
 // A held card and a new reader must reject the same unsafe or incomplete file.
-fn read(parent: &Directory, name: &Name) -> Result<Option<(File, [u8; PERMISSION_BYTES])>, Error> {
+fn read(parent: &Directory, name: &Name) -> Result<Option<(File, [u8; FIELDS])>, Error> {
     if !owned_private(parent.file())? {
         return Ok(None);
     }
@@ -318,7 +324,12 @@ fn read(parent: &Directory, name: &Name) -> Result<Option<(File, [u8; PERMISSION
         Err(Error::Denied) => return Ok(None),
         Err(error) => return Err(error),
     }
-    let mut bytes = [0; PERMISSION_BYTES];
-    file.read_exact(&mut bytes)?;
-    Ok(Some((file, bytes)))
+    let mut fields = [0; FIELDS];
+    let mut check = [0; 4];
+    file.read_exact(&mut fields)?;
+    file.read_exact(&mut check)?;
+    if check != crc32c(&fields).to_le_bytes() {
+        return Ok(None);
+    }
+    Ok(Some((file, fields)))
 }

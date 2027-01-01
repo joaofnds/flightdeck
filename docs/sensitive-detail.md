@@ -193,15 +193,25 @@ The controlled recorder persists two [permissions](../recording_files/src/lifecy
 beside the private archives. Files and local sockets share one choice.
 Internet sockets use the other. Each opt-in records a fresh grant in an
 owner-only file bound to that source, user and recording directory. Reopening
-also requires the archive's access record to agree, the same boot and a
-clock that has not gone backwards. Stopping preserves authorized history
-without restarting capture.
+also requires the archive's access record to agree and a clock that has not
+gone backwards. Stopping preserves authorized history without restarting capture.
 
-**Restarting the Mac turns both choices off** and deletes what they saved, and
-Settings says so before the user turns one on. A grant names the boot it was
-given in and the folder's device number, which macOS can change at a boot. So
-the recorder cannot yet tell the same recording after a restart, as
-[consent](#consent-and-access) asks.
+**A restart of the Mac keeps both choices**, and the first writer after it deletes what
+they saved, since the continuous clock that ages an observation starts anew at a boot.
+Flightdeck does not open by itself after a restart, so until the user opens it the old
+observations stay on the disk, where no card shows them. Settings says so. The writer
+first deletes them and then starts the access record anew under the same grant. An
+interruption leaves the old record, and the next start does both again. It never writes
+the permission, so a choice turned off at any moment of this stays off. The card of a
+process at a second from before the restart says “No observation”.
+
+A permission names the parent and the recording by their inodes, and an archive names
+the parent. Both hold device numbers too, which only release 0.8.31 compares, since
+macOS can number a volume anew at a boot. Git leaves a changed device out of its own
+check by default too ([`USE_STDEV`](https://github.com/git/git/blob/master/Makefile)).
+A copy of the folder gets other inodes, so it carries no choice, unless another volume
+happens to give it the same ones. A copy of the whole volume keeps them, so a Mac taken
+back to an earlier snapshot of its disk is also back at the choices of that time.
 
 Withdrawal closes admission and removes the selected permission before
 waiting for the writer. Once that removal is synced, an exit before the
@@ -296,7 +306,7 @@ and a scan outside the selected second.
 
 The ordinary process card can also
 read published observations while recording continues and after the writer
-exits. At opt-in each permission records the device and inode of the private
+exits. At opt-in each permission names the private
 parent and its `recording` directory (`files` for a controlled trial).
 The [incident reader](../recording_files/src/read/incident.rs) checks the
 same recording through the last page. A copy of `files` has no private

@@ -842,8 +842,8 @@ An automation build with matching `incident-probe` helpers accepts
 installed recording. Use a dedicated private folder. In that mode, turning a
 source on authorizes recording for **all accessible processes**. Files includes
 local socket paths. Internet sockets includes endpoints and listening ports.
-Each permission starts off and persists separately across recorder restarts. A restart
-of the Mac turns both off.
+Each permission starts off and persists separately across restarts of the recorder and
+of the Mac. The first recorder after a restart of the Mac deletes what both saved.
 History lasts at most 12 hours on the same boot, subject to the recording's
 shorter retention period. Turning a source off asks before deleting its history.
 

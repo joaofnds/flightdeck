@@ -132,15 +132,7 @@ impl Archive {
             return Err(Error::Busy);
         }
         let mut archive = Self::load(storage, None, now)?;
-        archive.publish(Access {
-            grant,
-            boot: now.boot,
-            granted_ns: now.continuous_ns,
-            last_ns: now.continuous_ns,
-            earliest_ns: now.continuous_ns,
-            period,
-            stopped: false,
-        })?;
+        archive.publish(Access::starting(grant, now, period))?;
         if layout == Layout::Minutes
             && let Err(error) = archive.storage.allow(grant)
         {
@@ -148,6 +140,28 @@ impl Archive {
             return Err(error);
         }
         Ok(archive)
+    }
+
+    /// A restart of the Mac keeps the user's choice and deletes what it saved, since the clock that
+    /// ages it starts anew. The permission is only read, so a choice turned off at any moment of
+    /// this stays off.
+    fn carry_over(
+        mut storage: Storage,
+        grant: u128,
+        now: &ClockReading,
+        period: RetentionPeriod,
+    ) -> Result<Self, Error> {
+        if now.boot == 0 {
+            return Err(Error::Denied);
+        }
+        let state = Access::starting(grant, now, period);
+        storage.carry_over(&state)?;
+        Ok(Self {
+            storage,
+            access: Some(state),
+            session: Arc::new(()),
+            next_cleanup: now.continuous_ns,
+        })
     }
 
     fn revoke(&mut self) -> Result<(), Error> {
@@ -284,6 +298,18 @@ impl Archive {
 }
 
 impl Access {
+    fn starting(grant: u128, now: &ClockReading, period: RetentionPeriod) -> Self {
+        Self {
+            grant,
+            boot: now.boot,
+            granted_ns: now.continuous_ns,
+            last_ns: now.continuous_ns,
+            earliest_ns: now.continuous_ns,
+            period,
+            stopped: false,
+        }
+    }
+
     fn check_sample(&self, sampled_ns: u64, floor: u64) -> Result<(), Error> {
         if self.granted_ns.saturating_sub(sampled_ns) >= NANOSECONDS_PER_SECOND {
             return Err(Error::Missing);

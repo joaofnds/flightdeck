@@ -150,7 +150,11 @@ impl History {
             return Err(Error::Denied);
         }
         let state = storage.saved()?.ok_or(Error::Denied)?;
-        if !state.valid_at(now) || place.boot != state.boot {
+        // Nothing saved before a restart of the Mac is shown after it, and the choice itself stays.
+        if place.boot != now.boot || state.boot != now.boot {
+            return Err(Error::Missing);
+        }
+        if !state.valid_at(now) {
             return Err(Error::Denied);
         }
         let floor = state
@@ -305,6 +309,12 @@ impl Store {
         // caller sampled its clock. Retry with a fresh clock, preserving the grant.
         if saved.is_some_and(|state| state.boot == now.boot && state.last_ns > now.continuous_ns) {
             return Err(Error::Busy);
+        }
+        if let Some(state) = saved
+            && state.boot != now.boot
+        {
+            let archive = Archive::carry_over(storage, state.grant, now, period)?;
+            return Ok(Some(Self { archive, source }));
         }
         let mut archive = Archive::load(storage, saved, now)?;
         if archive.access.is_none() {

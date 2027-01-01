@@ -571,6 +571,29 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_made_before_the_mac_restarted_records_again() {
+        // Goal: the worker takes up a choice from before a restart with nobody asked again.
+        // Method: turn files on by the clock of another boot and start the worker on this one's.
+        let (parent, _, clock, start) = setup("restarted");
+        let now = retention_reading(clock).unwrap();
+        let before = ClockReading {
+            boot: now.boot ^ 1,
+            ..now
+        };
+        Store::enable_in(&parent, Source::Files, &before, RetentionPeriod::DEFAULT).unwrap();
+
+        let mut history = History::new(&parent, &start).unwrap();
+        history.refresh(clock).unwrap();
+
+        assert_eq!(history.enabled, [true, false]);
+        assert!(matches!(history.streams, Streams::One(_)));
+        history
+            .streams
+            .finish(&retention_reading(clock).unwrap())
+            .unwrap();
+    }
+
+    #[test]
     fn a_blocked_file_archive_keeps_the_network_writer_open() {
         // Leave an unrecognized entry behind while both choices are on.
         let (parent, _, clock, start) = setup("blocked");

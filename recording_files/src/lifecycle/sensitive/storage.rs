@@ -61,6 +61,10 @@ const _: () = assert!(RESERVE < Source::Network.allocated_max());
 const ACCESS: &str = "access";
 const PROGRESS: &str = ".progress.tmp";
 const PENDING: &str = "pending";
+/// Where a saved identity names the parent folder's device. No reader compares it, since macOS can
+/// give a volume another number when the Mac restarts, and the inode alone names the folder. It is
+/// still written for release 0.8.31, which compares it.
+const DEVICE: std::ops::Range<usize> = 1..9;
 
 pub(super) struct Storage<Guard = RecordingLock> {
     directory: Directory,
@@ -320,6 +324,7 @@ impl<Guard> Storage<Guard> {
         if end < expected.len() || bytes[end..] != crc32c(&bytes[..end]).to_le_bytes() {
             return Err(Error::Damaged);
         }
+        expected[DEVICE].copy_from_slice(&bytes[DEVICE]);
         // Opening a different fixture format must not revoke a valid grant.
         if name.as_str() == ACCESS
             && bytes[0] ^ expected[0] == LIST_TAG ^ MINUTE_TAG
@@ -427,11 +432,7 @@ impl Storage {
         assert_eq!(current.boot, next.boot);
         assert_eq!(current.granted_ns, next.granted_ns);
         assert_eq!(current.period, next.period);
-        let temporary = Name::text(PROGRESS);
-        if let Err(error) = self.replace_access(&temporary, &next) {
-            self.remove(&temporary)?;
-            return Err(error);
-        }
+        self.progress(&next)?;
         // Rename has already made the new cut visible. Finish expiry even if
         // sync fails so an old batch cannot block the retained history.
         *current = next;
@@ -439,6 +440,26 @@ impl Storage {
         self.clean(Some(current))
             .map_err(|_| Error::PendingDeletion)?;
         synced?;
+        Ok(())
+    }
+
+    /// Replaces the access record of a choice made before the Mac restarted. What the choice saved
+    /// goes first, so an interruption leaves the old record, and the next start does all of this
+    /// again.
+    pub(super) fn carry_over(&mut self, next: &Access) -> Result<(), Error> {
+        assert!(self.is_application());
+        self.clean(None).map_err(|_| Error::PendingDeletion)?;
+        self.progress(next)?;
+        self.directory.sync()?;
+        Ok(())
+    }
+
+    fn progress(&self, next: &Access) -> Result<(), Error> {
+        let temporary = Name::text(PROGRESS);
+        if let Err(error) = self.replace_access(&temporary, next) {
+            self.remove(&temporary)?;
+            return Err(error);
+        }
         Ok(())
     }
 

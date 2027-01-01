@@ -76,8 +76,9 @@ and local sockets** or **Internet sockets** under **Settings → Recording**. Bo
 do, and nothing from before then can be filled in. File names and addresses can be private, so
 **Details** hides them until you choose **Reveal files** or **Reveal sockets**. They stay on your
 Mac, beside your recording. Flightdeck keeps them for 12 hours at most, and if you quit it,
-deletes the old ones when it next opens. Turning a choice off deletes what it saved. Restarting
-your Mac turns both off, so turn them on again after it if you want them.
+deletes the old ones when it next opens. Turning a choice off deletes what it saved. After your
+Mac restarts, both choices stay as you set them, and Flightdeck deletes what they saved when it
+next opens.
 
 Your recording stays on your Mac in
 `~/Library/Application Support/Flightdeck/recording`. Flightdeck keeps **one day**

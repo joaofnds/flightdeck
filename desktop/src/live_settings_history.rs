@@ -267,7 +267,8 @@ fn history_description(source: Source, state: State) -> String {
         _ => format!(
             "Save {detail} for all accessible processes on this Mac, for up to 12 hours or the \
              shorter recording period, in at most {}. {beside} Turning this off deletes what it \
-             saved. Restarting this Mac turns it off too.",
+             saved, and so does opening Flightdeck after this Mac restarts. Nothing is deleted \
+             while Flightdeck is not running.",
             settings_space_text(source.allocated_max())
         ),
     }
@@ -321,7 +322,8 @@ mod tests {
         );
         assert!(
             told.contains(
-                "Turning this off deletes what it saved. Restarting this Mac turns it off too."
+                "Turning this off deletes what it saved, and so does opening Flightdeck after \
+                 this Mac restarts. Nothing is deleted while Flightdeck is not running."
             ),
             "{told}"
         );
@@ -336,7 +338,8 @@ mod tests {
         assert!(told.contains("the paths of local sockets"), "{told}");
         assert!(
             told.contains(
-                "Turning this off deletes what it saved. Restarting this Mac turns it off too."
+                "Turning this off deletes what it saved, and so does opening Flightdeck after \
+                 this Mac restarts. Nothing is deleted while Flightdeck is not running."
             ),
             "{told}"
         );
