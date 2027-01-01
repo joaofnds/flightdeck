@@ -802,6 +802,16 @@ impl Plots {
         self.edge(key).map(|edge| edge.axis(now))
     }
 
+    /// Whether the plot `key` names showed a reading of `second` in the last frame. The stroke of
+    /// its line is less than a point wide, and its half stays in view after the reading has left.
+    pub(crate) fn shows(&self, key: &str, second: u64) -> bool {
+        self.edge(key).is_some_and(|edge| {
+            let axis = edge.axis(self.now);
+            let gone = seconds_f64(second + 1 + edge.point);
+            seconds_f64(second) < axis.right && axis.left() < gone
+        })
+    }
+
     /// The newest second a chart of the page shows at `now`.
     pub(crate) fn newest(&self, now: Instant) -> Option<u64> {
         let edges = self.edges.values();

@@ -214,6 +214,29 @@ fn a_range_picked_after_the_pause_stays_as_long_as_it_was_picked(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn a_graph_that_still_draws_a_reading_never_says_it_has_none(cx: &mut TestAppContext) {
+    // Goal: a graph says it has no readings only once the last of them left its plot, which trails
+    // the range.
+    // Method: as a recorder starts, choose five minutes that begin two seconds after the last
+    // reading, with graphs that glide.
+    recorder_install_missing(cx);
+    let mut board = Board::open(cx, "resumed-leaving", 0..100, 401);
+    board.context.update(|_, cx| cx.set_reduce_motion(false));
+
+    board.choose(Range::Last(RANGE_SECONDS));
+
+    assert_eq!(board.window(), (RANGE_SECONDS, 400));
+    assert_eq!(board.drawn(), 0);
+    let now = board.context.executor().now();
+    board.page.read_with(&board.context, |page, _| {
+        let axis = page.plots.axis("board-cores", now).unwrap();
+        assert!(axis.fraction_of(MORNING + 99).is_some());
+        assert_eq!(page.board_chart_notice(cores(page)), None);
+    });
+    board.close();
+}
+
+#[gpui::test]
 fn the_simple_page_says_since_when_it_speaks_after_a_pause(cx: &mut TestAppContext) {
     // Goal: the sentence never claims fifteen seconds of a recording that went on three ago.
     // Method: open the page on such a recording, and let it go on until it fills its range.

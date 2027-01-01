@@ -564,6 +564,20 @@ impl LiveDashboard {
                 .lines
                 .iter()
                 .all(|line| line.values.iter().all(Option::is_none))
+            && !self.board_draws_past(panel)
+    }
+
+    /// Whether the plot of `panel`, which trails its range, shows a reading the range has left.
+    fn board_draws_past(&self, panel: &Panel) -> bool {
+        let reached = panel.reached();
+        let shows = |index| {
+            let second = reached.second_at(index);
+            second.is_some_and(|second| self.plots.shows(&panel.id, second))
+        };
+        reached.lines.iter().any(|line| {
+            let mut values = line.values.iter().enumerate();
+            values.any(|(index, value)| value.is_some() && shows(index))
+        })
     }
 
     /// What `line` of `panel` reads beside the plot: its point at `index`, the newest second where

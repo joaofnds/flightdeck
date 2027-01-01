@@ -391,6 +391,20 @@ fn a_chart_waits_for_its_own_points_and_no_longer() {
 }
 
 #[test]
+fn a_chart_shows_a_reading_until_its_line_has_left() {
+    // Goal: no graph says it is empty beside the last of a line that leaves it, nor counts a
+    // reading it is yet to draw. Method: ask for the seconds around both edges of a minute that
+    // trails the clock by two and a half, with a point a second.
+    let plots = unequal(Instant::now());
+
+    assert!(!plots.shows("wide", WALL - 65));
+    assert!(plots.shows("wide", WALL - 64));
+    assert!(plots.shows("wide", WALL - 3));
+    assert!(!plots.shows("wide", WALL - 2));
+    assert!(!plots.shows("absent", WALL - 3));
+}
+
+#[test]
 fn a_chart_read_less_often_than_every_second_leaves_more_for_a_late_reading() {
     // Goal: a reading that misses the menu bar's read waits five seconds for the next, so its
     // graphs leave it longer than a page's do.
