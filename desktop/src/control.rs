@@ -1039,9 +1039,7 @@ fn execute_time_menu(
     cx: &mut App,
 ) -> Result<Value, String> {
     let page = dashboard.read(cx);
-    if matches!(word(words, 1)?, "menu" | "input")
-        && (page.settings.open || page.inspecting_processes())
-    {
+    if matches!(word(words, 1)?, "menu" | "input") && !page.board_follows_range() {
         return Err("this page has no time picker".into());
     }
     match word(words, 1)? {

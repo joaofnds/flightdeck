@@ -284,6 +284,33 @@ fn the_range_is_offered_only_where_something_follows_it(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn no_key_moves_a_range_the_page_does_not_show(cx: &mut TestAppContext) {
+    // Goal: a key pressed here leaves the range of every other page alone, and T opens no list
+    // that takes the next keys unseen. Method: press each key that moves a board through time,
+    // with the count alone on the page and then on the page of everything.
+    let mut board = open(cx, "repeats-keys");
+    let asked = |board: &Board| {
+        let page = &board.page;
+        page.read_with(&board.context, |page, _| {
+            (page.range_label(), page.native.time_menu_open)
+        })
+    };
+    let before = asked(&board);
+    for key in ["-", "+", "left", "cmd-z", "t"] {
+        board.keys(key);
+        assert_eq!(asked(&board), before, "{key}");
+    }
+    board.page.update(&mut board.context, |page, cx| {
+        page.navigate(EVERYTHING_ROUTE, cx);
+    });
+    board.context.run_until_parked();
+    board.keys("+");
+
+    assert_ne!(asked(&board), before);
+    board.close();
+}
+
+#[gpui::test]
 fn the_page_by_app_says_when_none_came_back(cx: &mut TestAppContext) {
     // Goal: an empty list says so. Method: a Mac on which no App came back three times.
     let mut board = open(cx, "repeats-by-app");

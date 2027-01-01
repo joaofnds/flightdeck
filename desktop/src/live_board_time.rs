@@ -577,8 +577,11 @@ impl LiveDashboard {
         self.view_visit(View { held, ..view }, cx);
     }
 
-    /// Whether `step` leads anywhere from here.
+    /// Whether `step` leads anywhere from here. It leads nowhere on a page that shows no range.
     pub(crate) fn time_move_leads(&self, step: Move) -> bool {
+        if !self.board_follows_range() {
+            return false;
+        }
         let shown = self.asked_window();
         match step {
             Move::Back => !self.views.past.is_empty(),

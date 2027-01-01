@@ -348,6 +348,10 @@ impl LiveDashboard {
             cx.stop_propagation();
             return;
         }
+        // Nothing on such a page would show the range a key left every other page with.
+        if !self.board_follows_range() {
+            return;
+        }
         let step = match (key, modifiers.platform) {
             ("z", true) if modifiers.shift => Some(Move::Forward),
             ("z", true) => Some(Move::Back),

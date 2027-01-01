@@ -141,8 +141,7 @@ impl LiveDashboard {
         let wide = self.viewport_size.width >= px(CLOSE_WIDTH);
         let steps = [Move::Back, Move::Forward]
             .into_iter()
-            .filter(|step| self.edit().is_none() && self.time_move_leads(*step))
-            .filter(|_| self.board_follows_range());
+            .filter(|step| self.edit().is_none() && self.time_move_leads(*step));
         let steps: Vec<_> = steps.map(|step| self.board_move(step, cx)).collect();
         // A second step takes the room of the dates in a window the tabs fill.
         let dated = steps.len() < 2 || self.viewport_size.width >= px(SNUG_WIDTH);
