@@ -79,16 +79,14 @@ impl Snapshot {
                 return snapshot;
             }
         }
-        let Ok(now) = (snapshot.clock)() else {
-            return snapshot;
-        };
+        let clock = snapshot.clock;
         // A save can replace the access record while the click waits. Follow
         // progress under the original grant only while the offered rows survive.
         let selected = reveal.filter(|choice| {
-            choice.source == source && choice.witness.check(&now, choice.interval).is_ok()
+            choice.source == source && choice.witness.check(choice.interval, clock).is_ok()
         });
         let mut index = 0;
-        let result = history.lookup(source, &now, place, identity, time, |number, detail| {
+        let result = history.lookup(source, clock, place, identity, time, |number, detail| {
             snapshot.count_socket(detail);
             if let Some(choice) = selected
                 && index >= choice.first
@@ -103,8 +101,8 @@ impl Snapshot {
             Ok(Some((report, witness))) => {
                 if let Some(choice) = selected
                     && (choice.interval != report.interval
-                        || choice.witness.check(&now, choice.interval).is_err()
-                        || !choice.witness.same_access(&witness))
+                        || choice.witness.check(choice.interval, clock).is_err()
+                        || !choice.witness.same_grant(&witness))
                 {
                     snapshot.lines.get_mut().clear();
                 }
@@ -157,12 +155,12 @@ impl Snapshot {
     // Recheck even after a worker completed and before drawing a cached page.
     fn current(&self) -> Result<Reading, &'static str> {
         let report = self.reading?;
-        let reason = match (&self.witness, (self.clock)()) {
-            (Some(witness), Ok(now)) => match witness.check(&now, report.interval) {
+        let reason = match &self.witness {
+            Some(witness) => match witness.check(report.interval, self.clock) {
                 Ok(()) => return Ok(report),
                 Err(error) => Self::status(&error),
             },
-            _ => "Unavailable",
+            None => "Unavailable",
         };
         self.lines.borrow_mut().clear();
         Err(reason)

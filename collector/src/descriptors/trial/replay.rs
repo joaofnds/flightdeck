@@ -128,7 +128,7 @@ pub(crate) fn check(history: &History, place: Place, identity: ProcessIdentity, 
         let result = history
             .lookup(
                 source,
-                &at(64),
+                || Ok(at(64)),
                 place,
                 identity,
                 sampled_ns,
@@ -145,7 +145,7 @@ pub(crate) fn check(history: &History, place: Place, identity: ProcessIdentity, 
             continue;
         }
         let (reading, witness) = result.unwrap();
-        witness.check(&at(64), reading.interval).unwrap();
+        witness.check(reading.interval, || Ok(at(64))).unwrap();
         assert_eq!(seen, 1);
         assert_eq!(reading.count, 1);
         assert_eq!(reading.coverage.listed, 2);

@@ -6,6 +6,7 @@ use std::path::Path;
 mod reboot;
 mod reopening;
 mod restart;
+mod saving;
 
 fn recording(root: &Path) -> History {
     named_recording(root, "files")
@@ -21,6 +22,13 @@ fn named_recording(root: &Path, name: &str) -> History {
     History::open(&path, (metadata.dev(), metadata.ino())).unwrap()
 }
 
+fn start(parent: &crate::directory::Directory, source: Source, period: RetentionPeriod) -> Store {
+    Store::enable_in(parent, source, &at(1), period).unwrap();
+    Store::resume_in(parent, source, &at(1), period)
+        .unwrap()
+        .unwrap()
+}
+
 #[test]
 fn history_belongs_to_one_recording_in_the_private_parent() {
     // Read through the app name, then introduce the trial name and replace the original inode.
@@ -33,7 +41,14 @@ fn history_belongs_to_one_recording_in_the_private_parent() {
         .unwrap();
     save_pair(&mut store, &at(4)).unwrap();
     let lookup = |history: &History| {
-        history.lookup(Source::Files, &at(5), PLACE, PROCESS, SECOND, |_, _| {})
+        history.lookup(
+            Source::Files,
+            || Ok(at(5)),
+            PLACE,
+            PROCESS,
+            SECOND,
+            |_, _| {},
+        )
     };
     let (reading, witness) = lookup(&history).unwrap().unwrap();
     assert_eq!(reading.count, 1);
@@ -200,11 +215,11 @@ fn stopped_permission_preserves_history_and_the_shorter_retention_cut() {
     assert_eq!(store.retention(), Ok(period));
     save_pair(&mut store, &at(4)).unwrap();
     let (_, held) = history
-        .lookup(source, &at(4), PLACE, PROCESS, SECOND, |_, _| {})
+        .lookup(source, || Ok(at(4)), PLACE, PROCESS, SECOND, |_, _| {})
         .unwrap()
         .unwrap();
     store.stop(&at(4)).unwrap();
-    assert_eq!(held.check(&at(4), FIRST), Ok(()));
+    assert_eq!(held.check(FIRST, || Ok(at(4))), Ok(()));
     drop(store);
 
     assert_eq!(Store::enabled_in(&parent, source), Ok(true));
@@ -213,9 +228,10 @@ fn stopped_permission_preserves_history_and_the_shorter_retention_cut() {
         .unwrap()
         .unwrap();
     assert!(store.recording());
-    assert_eq!(held.check(&at(5), FIRST), Ok(()));
+    assert_eq!(held.check(FIRST, || Ok(at(5))), Ok(()));
     save_empty_list(&mut store, 6).unwrap();
-    let earlier = |second| history.lookup(source, &at(second), PLACE, PROCESS, SECOND, |_, _| {});
+    let earlier =
+        |second| history.lookup(source, || Ok(at(second)), PLACE, PROCESS, SECOND, |_, _| {});
     assert_eq!(earlier(6).unwrap().unwrap().0.count, 1);
     drop(store);
 
@@ -223,7 +239,7 @@ fn stopped_permission_preserves_history_and_the_shorter_retention_cut() {
         .unwrap()
         .unwrap();
     assert!(matches!(earlier(62), Err(Error::Expired)));
-    let retained = history.lookup(source, &at(62), LATER, PROCESS, 3 * SECOND, |_, _| {});
+    let retained = history.lookup(source, || Ok(at(62)), LATER, PROCESS, 3 * SECOND, |_, _| {});
     assert_eq!(retained.unwrap().unwrap().0.count, 1);
 }
 
@@ -246,7 +262,7 @@ fn withdrawing_a_busy_source_blocks_reads_and_startup_retries_removal() {
     let scanner = store.withdrawal().unwrap();
     let sockets = other.withdrawal().unwrap();
     save_pair(&mut store, &at(4)).unwrap();
-    let lookup = || history.lookup(files, &at(5), PLACE, PROCESS, SECOND, |_, _| {});
+    let lookup = || history.lookup(files, || Ok(at(5)), PLACE, PROCESS, SECOND, |_, _| {});
     let (_, witness) = lookup().unwrap().unwrap();
     Store::enable_in(&parent, files, &at(5), period).unwrap();
     assert!(scanner.authorized());
@@ -351,7 +367,7 @@ fn an_inaccessible_recording_cannot_prevent_withdrawal() {
     );
     let result = history.lookup(
         Source::Files,
-        &at(5),
+        || Ok(at(5)),
         PLACE,
         PROCESS,
         SECOND,
@@ -379,13 +395,20 @@ fn clock_expiry_between_cleanups_hides_only_the_expired_observations() {
         ..PLACE
     };
     let read = |now, place, second| {
-        history.lookup(source, &at(now), place, PROCESS, second * SECOND, |_, _| {})
+        history.lookup(
+            source,
+            || Ok(at(now)),
+            place,
+            PROCESS,
+            second * SECOND,
+            |_, _| {},
+        )
     };
 
     assert!(matches!(read(62, PLACE, 1), Err(Error::Expired)));
     let (reading, witness) = read(62, LATER, 3).unwrap().unwrap();
     assert_eq!(reading.count, 1);
-    assert_eq!(witness.check(&at(64), LAST), Err(Error::Expired));
+    assert_eq!(witness.check(LAST, || Ok(at(64))), Err(Error::Expired));
     assert!(matches!(read(64, LATER, 3), Err(Error::Expired)));
     assert_eq!(read(64, last, 6).unwrap().unwrap().0.count, 0);
     assert!(
@@ -420,7 +443,7 @@ fn an_unremoved_minute_closes_the_newer_history_too() {
 
     let result = history.lookup(
         Source::Files,
-        &at(62),
+        || Ok(at(62)),
         place,
         PROCESS,
         3 * SECOND,
@@ -435,7 +458,7 @@ fn an_unremoved_minute_closes_the_newer_history_too() {
     // second has expired, even though cleanup removed the evidence of its time.
     let expired = history.lookup(
         Source::Files,
-        &at(63),
+        || Ok(at(63)),
         Place {
             tick: 2,
             wall_ns: at(2).wall_ns,
@@ -456,7 +479,7 @@ fn inspecting_a_recording_never_creates_or_repairs_private_history() {
     let inspect = || {
         history.lookup(
             Source::Files,
-            &at(5),
+            || Ok(at(5)),
             PLACE,
             PROCESS,
             SECOND,
@@ -495,7 +518,7 @@ fn a_process_card_reads_a_published_scan_while_the_writer_records() {
     let (reading, witness) = history
         .lookup(
             Source::Files,
-            &at(5),
+            || Ok(at(5)),
             PLACE,
             PROCESS,
             SECOND,
@@ -512,8 +535,8 @@ fn a_process_card_reads_a_published_scan_while_the_writer_records() {
 
     assert_eq!(rows, [(9, true)]);
     assert_eq!(reading.interval, FIRST);
-    assert_eq!(witness.check(&at(7), FIRST), Ok(()));
-    assert_eq!(witness.check(&at(5), FIRST), Err(Error::Denied));
+    assert_eq!(witness.check(FIRST, || Ok(at(7))), Ok(()));
+    assert_eq!(witness.check(FIRST, || Ok(at(5))), Err(Error::Denied));
 }
 
 #[test]
@@ -524,7 +547,14 @@ fn failed_cleanup_closes_a_previously_read_card() {
     let mut store = Store::allow_minutes(&scratch.0, Source::Files, &at(1)).unwrap();
     save_pair(&mut store, &at(4)).unwrap();
     let (_, witness) = history
-        .lookup(Source::Files, &at(5), PLACE, PROCESS, SECOND, |_, _| {})
+        .lookup(
+            Source::Files,
+            || Ok(at(5)),
+            PLACE,
+            PROCESS,
+            SECOND,
+            |_, _| {},
+        )
         .unwrap()
         .unwrap();
     std::fs::write(scratch.0.join("trial-paths/foreign"), []).unwrap();
@@ -532,7 +562,10 @@ fn failed_cleanup_closes_a_previously_read_card() {
     let result = store.maintain(&at(6), RetentionPeriod::DEFAULT);
 
     assert_eq!(result, Err(Error::PendingDeletion));
-    assert_eq!(witness.check(&at(7), FIRST), Err(Error::PendingDeletion));
+    assert_eq!(
+        witness.check(FIRST, || Ok(at(7))),
+        Err(Error::PendingDeletion)
+    );
 }
 
 #[test]
@@ -545,18 +578,32 @@ fn an_advancing_cutoff_only_expires_the_older_hold() {
     let period = RetentionPeriod::from_seconds(60).unwrap();
     store.maintain(&at(5), period).unwrap();
     let (_, early) = history
-        .lookup(Source::Files, &at(6), PLACE, PROCESS, SECOND, |_, _| {})
+        .lookup(
+            Source::Files,
+            || Ok(at(6)),
+            PLACE,
+            PROCESS,
+            SECOND,
+            |_, _| {},
+        )
         .unwrap()
         .unwrap();
     let (_, late) = history
-        .lookup(Source::Files, &at(6), LATER, PROCESS, 3 * SECOND, |_, _| {})
+        .lookup(
+            Source::Files,
+            || Ok(at(6)),
+            LATER,
+            PROCESS,
+            3 * SECOND,
+            |_, _| {},
+        )
         .unwrap()
         .unwrap();
 
     store.maintain(&at(62), period).unwrap();
 
-    assert_eq!(late.check(&at(62), LAST), Ok(()));
-    assert_eq!(early.check(&at(62), FIRST), Err(Error::Expired));
+    assert_eq!(late.check(LAST, || Ok(at(62))), Ok(()));
+    assert_eq!(early.check(FIRST, || Ok(at(62))), Err(Error::Expired));
 }
 
 #[test]
@@ -567,13 +614,20 @@ fn a_save_at_the_same_clock_keeps_the_earlier_hold() {
     let mut store = Store::allow_minutes(&scratch.0, Source::Files, &at(1)).unwrap();
     save_pair(&mut store, &at(6)).unwrap();
     let (_, witness) = history
-        .lookup(Source::Files, &at(6), PLACE, PROCESS, SECOND, |_, _| {})
+        .lookup(
+            Source::Files,
+            || Ok(at(6)),
+            PLACE,
+            PROCESS,
+            SECOND,
+            |_, _| {},
+        )
         .unwrap()
         .unwrap();
 
     save_empty_list(&mut store, 6).unwrap();
 
-    assert_eq!(witness.check(&at(7), FIRST), Ok(()));
+    assert_eq!(witness.check(FIRST, || Ok(at(7))), Ok(()));
 }
 
 #[test]
@@ -584,13 +638,20 @@ fn an_interrupted_access_change_closes_a_held_scan() {
     let mut store = Store::allow_minutes(&scratch.0, Source::Files, &at(1)).unwrap();
     save_pair(&mut store, &at(4)).unwrap();
     let (_, held) = history
-        .lookup(Source::Files, &at(5), PLACE, PROCESS, SECOND, |_, _| {})
+        .lookup(
+            Source::Files,
+            || Ok(at(5)),
+            PLACE,
+            PROCESS,
+            SECOND,
+            |_, _| {},
+        )
         .unwrap()
         .unwrap();
 
     std::fs::write(scratch.0.join("trial-paths/.access.tmp"), []).unwrap();
 
-    assert_eq!(held.check(&at(6), FIRST), Err(Error::Denied));
+    assert_eq!(held.check(FIRST, || Ok(at(6))), Err(Error::Denied));
 }
 
 #[test]
@@ -601,14 +662,21 @@ fn stopping_keeps_the_held_scan_until_withdrawal() {
     let mut store = Store::allow_minutes(&scratch.0, Source::Files, &at(1)).unwrap();
     save_pair(&mut store, &at(4)).unwrap();
     let (_, held) = history
-        .lookup(Source::Files, &at(5), PLACE, PROCESS, SECOND, |_, _| {})
+        .lookup(
+            Source::Files,
+            || Ok(at(5)),
+            PLACE,
+            PROCESS,
+            SECOND,
+            |_, _| {},
+        )
         .unwrap()
         .unwrap();
 
     store.stop(&at(6)).unwrap();
-    assert_eq!(held.check(&at(7), FIRST), Ok(()));
+    assert_eq!(held.check(FIRST, || Ok(at(7))), Ok(()));
     store.revoke().unwrap();
-    assert_eq!(held.check(&at(8), FIRST), Err(Error::Denied));
+    assert_eq!(held.check(FIRST, || Ok(at(8))), Err(Error::Denied));
 }
 
 #[test]
@@ -619,7 +687,14 @@ fn an_abandoned_staging_file_blocks_inspection_until_recovery() {
     let mut store = Store::allow_minutes(&scratch.0, Source::Files, &at(1)).unwrap();
     save_pair(&mut store, &at(4)).unwrap();
     let (_, held) = history
-        .lookup(Source::Files, &at(5), PLACE, PROCESS, SECOND, |_, _| {})
+        .lookup(
+            Source::Files,
+            || Ok(at(5)),
+            PLACE,
+            PROCESS,
+            SECOND,
+            |_, _| {},
+        )
         .unwrap()
         .unwrap();
     drop(store);
@@ -629,7 +704,7 @@ fn an_abandoned_staging_file_blocks_inspection_until_recovery() {
 
     let result = history.lookup(
         Source::Files,
-        &at(5),
+        || Ok(at(5)),
         PLACE,
         PROCESS,
         SECOND,
@@ -638,7 +713,7 @@ fn an_abandoned_staging_file_blocks_inspection_until_recovery() {
 
     assert!(matches!(result, Err(Error::PendingDeletion)));
     assert!(pending.exists());
-    assert_eq!(held.check(&at(5), FIRST), Err(Error::PendingDeletion));
+    assert_eq!(held.check(FIRST, || Ok(at(5))), Err(Error::PendingDeletion));
 }
 
 #[test]
@@ -661,14 +736,23 @@ fn only_the_published_batch_is_visible_while_the_next_one_syncs() {
         wall_ns: at(2).wall_ns,
         ..PLACE
     };
-    let inspect = || history.lookup(Source::Files, &at(4), LATER, PROCESS, 3 * SECOND, |_, _| {});
+    let inspect = || {
+        history.lookup(
+            Source::Files,
+            || Ok(at(4)),
+            LATER,
+            PROCESS,
+            3 * SECOND,
+            |_, _| {},
+        )
+    };
 
     store
         .save_minute_checked(&store.enroll().unwrap(), &at(4), &[sample], &|| {
             let (held, _) = history
                 .lookup(
                     Source::Files,
-                    &at(4),
+                    || Ok(at(4)),
                     earlier,
                     PROCESS,
                     2 * SECOND,
@@ -693,7 +777,14 @@ fn replacing_the_recording_cancels_the_held_and_the_new_read() {
     save_pair(&mut store, &at(4)).unwrap();
     drop(store);
     let (_, witness) = original
-        .lookup(Source::Files, &at(5), PLACE, PROCESS, SECOND, |_, _| {})
+        .lookup(
+            Source::Files,
+            || Ok(at(5)),
+            PLACE,
+            PROCESS,
+            SECOND,
+            |_, _| {},
+        )
         .unwrap()
         .unwrap();
     assert!(witness.valid());
@@ -705,7 +796,7 @@ fn replacing_the_recording_cancels_the_held_and_the_new_read() {
     for history in [original, replacement] {
         let held = history.lookup(
             Source::Files,
-            &at(5),
+            || Ok(at(5)),
             PLACE,
             PROCESS,
             SECOND,
@@ -731,23 +822,37 @@ fn a_reopened_card_expires_from_the_first_instant_of_the_scan() {
         now.continuous_ns = FIRST.first_ns + limit * SECOND - 1;
         let mut found = Vec::new();
         let (reading, witness) = history
-            .lookup(Source::Files, &now, PLACE, PROCESS, SECOND, |fd, detail| {
-                let Detail::File { path, .. } = detail else {
-                    panic!()
-                };
-                found.push((fd, path == MARKER));
-            })
+            .lookup(
+                Source::Files,
+                || Ok(now),
+                PLACE,
+                PROCESS,
+                SECOND,
+                |fd, detail| {
+                    let Detail::File { path, .. } = detail else {
+                        panic!()
+                    };
+                    found.push((fd, path == MARKER));
+                },
+            )
             .unwrap()
             .unwrap();
         assert_eq!(reading.interval, FIRST);
         assert_eq!(found, [(9, true)]);
-        assert_eq!(witness.check(&now, FIRST), Ok(()));
-        assert_eq!(witness.check(&at(1), FIRST), Err(Error::Denied));
+        assert_eq!(witness.check(FIRST, || Ok(now)), Ok(()));
+        assert_eq!(witness.check(FIRST, || Ok(at(1))), Err(Error::Denied));
 
         now.continuous_ns += 1;
 
-        assert_eq!(witness.check(&now, FIRST), Err(Error::Expired));
-        let held = history.lookup(Source::Files, &now, PLACE, PROCESS, SECOND, |_, _| panic!());
+        assert_eq!(witness.check(FIRST, || Ok(now)), Err(Error::Expired));
+        let held = history.lookup(
+            Source::Files,
+            || Ok(now),
+            PLACE,
+            PROCESS,
+            SECOND,
+            |_, _| panic!(),
+        );
         assert!(matches!(held, Err(Error::Expired)));
     }
 }
@@ -919,7 +1024,7 @@ fn a_reopened_card_stops_on_withdrawal_between_rows() {
 
     let result = history.lookup(
         Source::Files,
-        &at(3),
+        || Ok(at(3)),
         PLACE,
         PROCESS,
         SECOND,

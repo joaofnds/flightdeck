@@ -173,7 +173,7 @@ impl Archive {
     fn publish(&mut self, state: Access) -> Result<(), Error> {
         if let Some(current) = &mut self.access
             && current.period == state.period
-            && self.storage.is_application()
+            && self.storage.layout == Layout::Minutes
         {
             return self.storage.advance(current, state);
         }

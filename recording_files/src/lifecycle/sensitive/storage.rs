@@ -145,8 +145,6 @@ impl Storage {
         }
         let storage = Self::open_existing(parent, source, Layout::Minutes)?;
         storage.check_application(expected)?;
-        // Only the writer holding the directory lock can discard a prior writer's scratch.
-        storage.remove(&Name::text(PROGRESS))?;
         Ok(storage)
     }
 
@@ -432,13 +430,16 @@ impl Storage {
         assert_eq!(current.boot, next.boot);
         assert_eq!(current.granted_ns, next.granted_ns);
         assert_eq!(current.period, next.period);
-        self.progress(&next)?;
-        // Rename has already made the new cut visible. Finish expiry even if
-        // sync fails so an old batch cannot block the retained history.
+        // A card refuses a record whose cut is past a minute still there, so the minutes go first.
+        // Where one stays, the record then closes the history, and the caller learns of the
+        // minute even if the record fails too, since it has to delete it later.
+        let cleaned = self.clean(Some(&next)).map_err(|_| Error::PendingDeletion);
+        if let Err(error) = self.progress(&next) {
+            return cleaned.and(Err(error));
+        }
         *current = next;
         let synced = self.directory.sync();
-        self.clean(Some(current))
-            .map_err(|_| Error::PendingDeletion)?;
+        cleaned?;
         synced?;
         Ok(())
     }
@@ -523,7 +524,7 @@ impl<Guard> Storage<Guard> {
         let mut unknown = false;
         let mut pending = false;
         // The committed marker remains authoritative while progress is staged.
-        let progress = self.is_application();
+        let progress = self.layout == Layout::Minutes;
         let bound = self
             .layout
             .files()
@@ -561,6 +562,11 @@ impl<Guard> Storage<Guard> {
     fn publishing(directory: &Directory) -> Result<(), Error> {
         let file = directory.open_regular(&Name::text(PENDING))?;
         Self::private_in(directory, &file)?;
+        // macOS shows the new file before it locks it for the writer, which writes only then.
+        // Trying the lock here could take it from the writer and fail the save.
+        if file.metadata()?.len() == 0 {
+            return Ok(());
+        }
 
         // Two readers of an abandoned file can both take a shared lock.
         // Only a writer still publishing its batch holds the exclusive lock.
@@ -591,6 +597,10 @@ impl Storage {
         self.blocks.retain(|&time, _| whole(time));
         self.checked.retain(whole);
         let mut failed = self.remove(&Name::text(PENDING)).is_err();
+        if self.layout == Layout::Minutes {
+            // Only the writer holding the directory lock can discard a prior writer's scratch.
+            failed |= self.remove(&Name::text(PROGRESS)).is_err();
+        }
         let (times, complete) = self.times()?;
         if self.layout == Layout::Lists
             && let Some(state) = access

@@ -56,17 +56,30 @@ impl Witness {
         Ok(access.0.metadata()?)
     }
 
-    /// A queued reveal stays with the permission and retention cut that offered it.
+    /// A queued reveal stays with the permission that offered it, which a save leaves as it is.
     #[must_use]
-    pub fn same_access(&self, other: &Self) -> bool {
-        let (Ok(first), Ok(second)) = (self.marker(), other.marker()) else {
+    pub fn same_grant(&self, other: &Self) -> bool {
+        let (Ok(first), Ok(second)) = (self.access.try_lock(), other.access.try_lock()) else {
             return false;
         };
-        first.dev() == second.dev() && first.ino() == second.ino() && self.valid()
+        first.1.grant == second.1.grant
     }
 
-    pub fn check(&self, now: &ClockReading, interval: minutes::Interval) -> Result<(), Error> {
+    pub fn check(
+        &self,
+        interval: minutes::Interval,
+        clock: impl Fn() -> std::io::Result<ClockReading>,
+    ) -> Result<(), Error> {
         let mut access = self.access.try_lock().map_err(|_| Error::Busy)?;
+        minutes::reread(|| self.check_once(&mut access, interval, &clock))
+    }
+
+    fn check_once(
+        &self,
+        access: &mut (File, Access),
+        interval: minutes::Interval,
+        clock: impl Fn() -> std::io::Result<ClockReading>,
+    ) -> Result<(), Error> {
         if self.recording.is_some() {
             let permission = self.permission.as_ref().ok_or(Error::Denied)?;
             if access.0.metadata()?.nlink() == 0 {
@@ -79,14 +92,15 @@ impl Witness {
             }
         }
         let state = access.1;
+        let now = clock()?;
         if access.0.metadata()?.nlink() != 1
             || !self.authorized()
-            || !state.valid_at(now)
+            || !state.valid_at(&now)
             || interval.last_ns > now.continuous_ns
         {
             return Err(Error::Denied);
         }
-        if interval.first_ns < state.earliest_ns.max(super::earliest(now, state.period)) {
+        if interval.first_ns < state.earliest_ns.max(super::earliest(&now, state.period)) {
             return Err(Error::Expired);
         }
         Ok(())

@@ -107,6 +107,31 @@ pub struct Reading {
     pub count: u32,
 }
 
+/// What one process's observation holds, before its rows are shown.
+struct Found {
+    reading: Reading,
+    report: Report,
+    rows: Vec<u8>,
+}
+
+/// Reads again where a step of the recorder may have come in between, which looks like a refusal or
+/// an unfinished deletion. The next read meets the archive after that step. Of 300,000 reads made
+/// through saves one right after the other, four needed a third.
+pub(super) fn reread<T>(mut read: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
+    const READS_MAX: usize = 4;
+
+    for _ in 1..READS_MAX {
+        let found = read();
+        if !matches!(
+            found,
+            Err(Error::Denied | Error::Busy | Error::PendingDeletion)
+        ) {
+            return found;
+        }
+    }
+    read()
+}
+
 /// Read-only access alongside the ordinary files. The incident supplies the
 /// directory identity, never an archive path or a grant from a command.
 pub struct History {
@@ -135,7 +160,7 @@ impl History {
     pub fn lookup(
         &self,
         source: Source,
-        now: &ClockReading,
+        clock: impl Fn() -> std::io::Result<ClockReading>,
         place: Place,
         identity: ProcessIdentity,
         sampled_ns: u64,
@@ -149,25 +174,49 @@ impl History {
         if storage.recording.map(|recording| recording.identity) != Some(self.recording) {
             return Err(Error::Denied);
         }
+
+        let (
+            Found {
+                reading,
+                report,
+                rows,
+            },
+            witness,
+        ) = reread(|| self.lookup_once(&mut storage, place, identity, sampled_ns, &clock))?;
+
+        report.show(source, &rows, take, || {
+            witness.valid() || witness.check(reading.interval, &clock).is_ok()
+        })?;
+        Ok(Some((reading, witness)))
+    }
+
+    fn lookup_once(
+        &self,
+        storage: &mut Storage<()>,
+        place: Place,
+        identity: ProcessIdentity,
+        sampled_ns: u64,
+        clock: impl Fn() -> std::io::Result<ClockReading>,
+    ) -> Result<(Found, Witness), Error> {
         let state = storage.saved()?.ok_or(Error::Denied)?;
+        // Read after the record, since a save in between would put the record ahead of the clock.
+        let now = clock()?;
         // Nothing saved before a restart of the Mac is shown after it, and the choice itself stays.
         if place.boot != now.boot || state.boot != now.boot {
             return Err(Error::Missing);
         }
-        if !state.valid_at(now) {
+        if !state.valid_at(&now) {
             return Err(Error::Denied);
         }
         let floor = state
             .earliest_ns
-            .max(super::super::earliest(now, state.period));
+            .max(super::super::earliest(&now, state.period));
         state.check_sample(sampled_ns, floor)?;
-        let (reading, report, rows) =
-            find(&mut storage, state, place, identity, sampled_ns, floor)?;
-        let mut witness = Witness::read(&storage, state)?;
+        let found = find(storage, state, place, identity, sampled_ns, floor)?;
+        let mut witness = Witness::read(storage, state)?;
         witness.recording = Some((self.path.clone(), self.recording));
-        witness.check(now, reading.interval)?;
-        report.show(source, &rows, take, || witness.valid())?;
-        Ok(Some((reading, witness)))
+        witness.check(found.reading.interval, clock)?;
+        Ok((found, witness))
     }
 }
 
@@ -550,7 +599,11 @@ impl Store {
     ) -> Result<Reading, Error> {
         let state = self.lookup_access(now, Layout::Minutes, place.boot, sampled_ns)?;
         let storage = &mut self.archive.storage;
-        let (reading, report, rows) = find(
+        let Found {
+            reading,
+            report,
+            rows,
+        } = find(
             storage,
             state,
             place,
@@ -563,8 +616,9 @@ impl Store {
     }
 }
 
-// A replacement access record is published before deletion. Check the
-// listing and any straddling batches before trusting it on a held card.
+// A deletion can fail, and a change of the retention period publishes the
+// access record before it deletes. Check the listing and any straddling
+// batches before trusting the record on a held card.
 pub(super) fn progress(
     permission: &super::super::storage::Permission,
     prior: Access,
@@ -583,7 +637,7 @@ pub(super) fn progress(
 
     for key in published(&mut storage, &state)? {
         if at_cut(key, state.earliest_ns, state.granted_ns) {
-            let bytes = read(&storage, &state, key)?;
+            let bytes = read_published(&storage, &state, key)?;
             let minute = codec::decode(storage.source, &state, key, &bytes)?;
             if minute
                 .ticks
@@ -611,6 +665,18 @@ fn published<Guard>(storage: &mut Storage<Guard>, state: &Access) -> Result<Vec<
     }
 
     Ok(times)
+}
+
+/// Reads a minute the listing gave. The recorder may have deleted it since.
+fn read_published<Guard>(
+    storage: &Storage<Guard>,
+    state: &Access,
+    key: u64,
+) -> Result<Rows<u8>, Error> {
+    match read(storage, state, key) {
+        Err(Error::Missing) => Err(Error::Busy),
+        result => result,
+    }
 }
 
 fn at_cut(key: u64, floor: u64, granted_ns: u64) -> bool {
@@ -676,7 +742,7 @@ fn find<Guard>(
     identity: ProcessIdentity,
     sampled_ns: u64,
     floor: u64,
-) -> Result<(Reading, Report, Vec<u8>), Error> {
+) -> Result<Found, Error> {
     let mut found = None;
     for key in published(storage, &state)? {
         // A batch straddling a cut may still contain an expired prefix.
@@ -687,7 +753,7 @@ fn find<Guard>(
             continue;
         }
 
-        let bytes = read(storage, &state, key)?;
+        let bytes = read_published(storage, &state, key)?;
         let minute = codec::decode(storage.source, &state, key, &bytes)?;
         for tick in &minute.ticks {
             if tick.interval.first_ns < state.earliest_ns {
@@ -725,7 +791,11 @@ fn find<Guard>(
         count: report.count,
         coverage: report.coverage,
     };
-    Ok((reading, report, rows))
+    Ok(Found {
+        reading,
+        report,
+        rows,
+    })
 }
 
 fn check_previous(storage: &mut Storage, state: &Access, first: &Sample<'_>) -> Result<(), Error> {

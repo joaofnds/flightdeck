@@ -389,6 +389,13 @@ fn look_up(
 ) -> Result<Option<Reading>, Error> {
     let now = after_restart(second);
     history
-        .lookup(SOURCE, &now, place, PROCESS, sampled_ns, |_, _| panic!())
+        .lookup(
+            SOURCE,
+            || Ok(now),
+            place,
+            PROCESS,
+            sampled_ns,
+            |_, _| panic!(),
+        )
         .map(|found| found.map(|(reading, _)| reading))
 }

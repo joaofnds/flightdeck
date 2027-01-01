@@ -316,16 +316,20 @@ grant made before `files` existed cannot authorize a later recording.
 A read-only handle opens an existing archive without taking the writer's
 lock. The writer locks its staging file from creation through publication.
 While it holds that lock the reader skips the staged batch and can read
-earlier batches. An abandoned staging file blocks inspection until recovery.
+earlier batches. macOS shows the file before it locks it, so the reader leaves
+an empty one alone. An abandoned batch blocks inspection until recovery.
 The card never starts a scan, repairs a recording or deletes rows.
 
 Files and internet sockets publish independently. Until a source publishes
 the selected tick, its card says “No observation”. Select the tick again
 after publication to read it. A held card keeps its original observation.
 When the access record changes, the card checks the grant, clock, retention
-cutoff and cleanup before showing the observation again. An uncertain
-read during replacement can require a new selection. Replacing the
-recording or withdrawing access invalidates a pending reveal. The
+cutoff and cleanup before showing the observation again. It reads the
+clock after the record, and where a step of a save lands in between it
+reads both again at once, three times at most, so a card stays open through
+a save. A change of the retention period can still close it for a moment
+or require a new selection.
+Replacing the recording or withdrawing access invalidates a pending reveal. The
 installed app reads what its own choices saved and excludes the controlled scans.
 
 Each choice has a [writer](../collector/src/descriptors/trial/queue.rs) and
@@ -366,7 +370,8 @@ never waits for a turn.
 
 Saving a minute costs more than any other work a second can hold, so the
 recorder has each save rest a second between its three steps. The first
-rewrites and syncs the access record and deletes expired minutes, the second
+deletes expired minutes and then rewrites and syncs the access record, since a
+card refuses a record whose cutoff is past a minute still there. The second
 writes out the rows in memory, and the third compresses and publishes them.
 The second source rests before its first step too, so the two saves take a
 little of each of six seconds, and a crash in them loses the minute that ended
