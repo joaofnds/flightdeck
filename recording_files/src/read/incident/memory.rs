@@ -43,7 +43,7 @@ const QUERY: usize = PAGE_ROWS_MAX * size_of::<Observation>()
 
 /// One chart reader's open decoders and retained points. Include both the
 /// previous points and their replacement. Sealed charts have separate caches.
-pub const OPEN_CACHE_BYTES_MAX: usize = 184 * MIB;
+pub const OPEN_CACHE_BYTES_MAX: usize = 194 * MIB;
 const _: () = {
     let rows = DECODED - EVENTS_MAX * size_of::<DecodedEvent>();
     let decoders = DECODERS * (rows + OPEN);
@@ -53,7 +53,7 @@ const _: () = {
 /// Conservative heap budget in bytes for one incident reader and its current page.
 /// Includes transient growth of the decoder, column cache and placement buffers.
 /// Excludes the caller's selection, any retained results and allocator overhead.
-pub const INCIDENT_BYTES_MAX: usize = 487 * MIB;
+pub const INCIDENT_BYTES_MAX: usize = 501 * MIB;
 
 // Account for the previous allocation during growth and up to twice the logical
 // length for the replacement. Allow 16 MiB for both part listings, directory scratch,

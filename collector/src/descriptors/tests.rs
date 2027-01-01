@@ -12,7 +12,7 @@ mod workload;
 
 use super::*;
 use after_scan::after_scan;
-use recording_files::second::{Attribution, SecondProcess, Usage};
+use recording_files::second::{Attribution, PROCESS_READINGS, SecondProcess, Usage};
 use std::os::unix::ffi::OsStrExt;
 use workload::Workload;
 
@@ -53,7 +53,7 @@ fn sample_enrolled(
             identity,
             program: 0,
             attribution: Attribution::App,
-            usage: Usage::read([0; 18]),
+            usage: Usage::read([0; PROCESS_READINGS]),
         });
     }
     (

@@ -133,8 +133,9 @@ Each tick reads what the collector reads (docs/collector.md, One tick). One seco
   - **its readings, each with its own presence:** CPU time (user and system), energy,
     instructions, the part of its CPU time it spent on the [fastest cores](#fastest), cycles, idle
     and interrupt wakeups, page-ins, disk bytes read and written, faults, context switches, Mach and
-    Unix system calls, resident memory, memory footprint and threads. A bitmap says which readings are present, and each absent one
-    has its reason: refused, gone, another creation under the pid, no baseline, a counter that went
+    Unix system calls, resident memory, memory footprint, threads, and the bytes it received and
+    sent as [external traffic](#external-traffic). A bitmap says which readings are present, and
+    each absent one has its reason: refused, gone, another creation under the pid, no baseline, a counter that went
     back, an overflow, an exit whose final usage is not known. Each counter is withheld on its
     own, so a process can have a known CPU change beside a wakeups counter that went back;
   - **its App attribution:** none, or the reason no App takes its changes, by the App rule's
@@ -147,9 +148,9 @@ Each tick reads what the collector reads (docs/collector.md, One tick). One seco
     process, none where the tick could not say
     ([collector.md](collector.md#what-started-a-process)).
 - **Each resource coalition whose totals count for an App:** its index in the file's coalition
-  table, its totals and its [memory footprint](#coalition-memory), with presence and reasons as for
-  processes. Its table entry names the
-  program whose App the totals count for. A coalition that counts for none takes no row, since no
+  table, its totals, its [memory footprint](#coalition-memory) and its
+  [external traffic](#external-traffic), with presence and reasons as for processes. Its table
+  entry names the program whose App the totals count for. A coalition that counts for none takes no row, since no
   page shows one and their rows took 61 MB a day. A file an older version wrote holds a row for
   each coalition the tick read, whose entry names no program where it counted for no App.
 - **The tick's events:** each fork, exec and exit, with its number in the run, kind, process,
@@ -316,6 +317,22 @@ second no listing covers: a run's first few seconds, and after a listing that fa
 under that measure there, so it says as before that the App has no memory rather than that macOS
 refused it.
 
+<a id="external-traffic"></a>
+**The external traffic of a process.** macOS gives no count of a process's network bytes without
+root, so the collector runs the `nettop` macOS comes with, which reports once a second what every
+process received and sent on any interface but loopback since its report before
+(`collector/src/external_traffic.rs`). Each report comes some 30 ms into a tick, once the tick has
+drained the exits it noticed and before the second is written, so what a process moved in the
+second before it exited counts too. A second takes its bytes only from a report that came within
+200 ms of its tick, where the tick before had one too. In any other second they have no baseline
+for anybody, as in a run's first few seconds. *Measured* on 2027-01-01 on an M5 Pro, in known
+seconds every one of 181 downloads of 1,272,972 bytes, each about 60 ms long, read as that or up to
+1% more, which is the headers the count includes, and so did downloads over HTTP/1.1, HTTP/2 and
+HTTP/3 and uploads. A process the report does not name moved nothing. The program names a process
+by its pid alone, so two processes that had one pid in a second both withhold their bytes. A
+coalition that keeps a row holds the sum of what its processes that macOS refused the collector
+moved. The bytes of a process in a file of 0.8.31 and before are not read.
+
 **Per-process GPU time is not recorded.** The GPU driver names each client only by a process ID,
 which cannot say which process created it after the ID is reused, so the collector keeps it
 unavailable (`collector/src/collector.rs`, `prepare_process_gpu`). Recording it later is a new
@@ -452,7 +469,7 @@ raw_length   u32 little-endian, the piece's decompressed length, at most 256 KiB
 payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
 ```
 
-- The header record comes first: magic `FDOPEN03`, format version, which is 4, run, part, wall minute, boot,
+- The header record comes first: magic `FDOPEN03`, format version, which is 5, run, part, wall minute, boot,
   the run's retention offset and the machine's facts. The facts are, in order, the model, the
   chip, the architecture, the CPU and GPU core counts, the memory size, the chip's two
   performance levels (each a name and a count of logical CPUs) and the boot's wall time in
@@ -480,6 +497,9 @@ payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
 - **What started a process** is item 13, the process's index and the program's, after the row that
   first says so and again only where a later second says another. So it costs a quiet second
   nothing. A second that cannot say leaves what the file said before.
+- **Version 4**, which 0.8.23 to 0.8.33 wrote, holds eighteen readings of a process rather than
+  twenty and eleven of a coalition rather than thirteen. A reader gives the external traffic of both
+  as not recorded.
 - **Version 3**, which 0.8.21 and 0.8.22 wrote, holds no item 13. A reader says of each of its
   processes that nobody is known to have started it.
 - **Version 2**, which 0.8.20 wrote, holds ten readings of a coalition rather than eleven. A reader
@@ -497,6 +517,8 @@ payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
 
 ### Optional process network bytes
 
+These counts come from the sockets macOS reports to the collector, by interface, and stand beside
+the [external traffic](#external-traffic) of each process, which leaves none of it out but loopback.
 Ordinary recordings include counts for reported sockets when available. The
 partial flag describes omissions among those reports. Even when it is clear,
 macOS may have omitted other traffic. In a separate trial, `--trial-network`
@@ -685,16 +707,18 @@ bytes and no codes.
    measured, 1 missing, 2 refused and 3 dropped. A combined measure counts the member once, with a
    drop taking precedence over refusal and then absence. A group's members are its processes and the
    coalitions whose program is one of its own. A coalition is a member only under the measures it has
-   a reading of, which are CPU, the time on either kind of core, disk, power, idle wakeups and the
-   memory footprint, so resident memory, threads and page-ins count processes alone. It is none
-   under the footprint in a file of 0.8.20 and before.
+   a reading of, which are CPU, the time on either kind of core, disk, power, idle wakeups, the
+   memory footprint and the network, so resident memory, threads and page-ins count processes
+   alone. It is none under the footprint in a file of 0.8.20 and before, and nobody is a member
+   under the network in one of 0.8.33 and before.
 5. <a id="sums"></a>**The sums of a group**, `(11 << 56) | (1 << 32)` with the measure's number, one
    column a measure: what the group's members read together in each second of the file, in the
    measure's step, 0 in a second none was read in. A member adds nothing where one of the measure's
    readings is absent from its row, and, under a counter measure, where its App takes none of its
    changes, as across an exec. A gauge's level counts there. Measure 10 is the time on the
    [fastest cores](#fastest) and 11 the time on the others, whose sum takes each member's CPU time
-   less its time on the fastest, 0 where rounding puts that below 0. An App's second is the sum of its
+   less its time on the fastest, 0 where rounding puts that below 0. Measures 12 to 14 are the
+   [external traffic](#external-traffic), both ways, received and sent. An App's second is the sum of its
    groups', which is exact since each member of an App is in exactly one of its groups.
 6. <a id="machine"></a>**The whole Mac's columns**, `12 << 56` with the reading's code, one column a
    reading: how many instances it has, then for each the numbers it skips after the one before and a
@@ -711,7 +735,8 @@ bytes and no codes.
    row, then for each that has one how many come after its last, and then a bitmap of the seconds
    between them it has none in. A process that ran all minute takes one code.
 9. <a id="withheld"></a>**What a row withholds**, `| 2`: one code a row, 0 for nothing. Otherwise
-   it is each reading's absence and the row's attribution, three bits each, given whole after a 17
+   it is each reading's absence and the row's attribution, three bits each, with the attribution
+   after the first eighteen readings and the network's two after it, given whole after a 17
    the first time and then by its place among the last sixteen given. Every row of a process macOS
    refuses so takes one small code.
 10. <a id="events"></a>**The events**, `| 3`: for each process, which of a start, an exec and an exit
@@ -733,7 +758,7 @@ bytes and no codes.
 13. **The values of the rows**, `| (1 << 32)` with the reading's number, one column a reading: the
     value of each row that holds it, process by process and each process's by its seconds. The time
     on the fastest cores is number 18, since 4 names the instructions a file of 0.8.19 and before
-    holds. *Measured*
+    holds, and the bytes a process received and sent are 19 and 20. *Measured*
     in recording-research.md, Compression: data sorted by process first compressed 1.9 to 7.8 times
     better than data sorted by time first.
 14. **The coalitions**, `14 << 56`: each one's id as its change from the one before, then its program
@@ -1206,7 +1231,8 @@ cannot establish that the App was idle.
 
 **For each App and each process group, and each measure** (CPU, power, disk read, disk written,
 disk read and written, idle wakeups, page-ins, resident memory, memory footprint, threads, the time
-on the [fastest cores](#fastest) and the time on the others):
+on the [fastest cores](#fastest), the time on the others, and the
+[external traffic](#external-traffic) both ways, received and sent):
 - **a counter measure** keeps the sum of the App's changes, and the elapsed time of the span's
   seconds in which every member's change was withheld. The mean is the change sum over the span's
   elapsed sum less that withheld time. A second with no elapsed time, such as a run's first tick or
@@ -1287,6 +1313,14 @@ newer ones say so of the older seconds alone.
 A minute file 0.8.22 and before wrote has no column for what started each process, and no hour or
 day file holds it, since each keeps no process. A read by what started a process so answers with the
 seconds the recording still keeps, and counts for nobody a process it cannot say of.
+
+A minute, hour or day file 0.8.33 and before wrote has no column for the external traffic of its
+processes. A read answers those measures there as readings nobody took, for each App and process
+group that ran, so a chart names no App there and breaks its line rather than drawing a program
+that sent nothing.
+0.8.31 and before refuse a minute file that holds the traffic, since the state of each process says
+there why a reading of it is absent, in bits they know nothing of. So whoever goes back to one of
+them finds those minutes missing until a newer version reads them again.
 
 An hour past a day old cannot be written again, since its minutes are [gone](#letting-go). So a
 version that changes the hour or day file must go on reading FDHOURF4 and FDDAYFL3, where every
@@ -1390,7 +1424,7 @@ version before it could delete the files of another magic and build them again.
   differ, so the merged highest is the higher of the two, and only a ranking of the biggest is
   answered so. On 2026-12-25, on an M5 Pro, a day of 1,377 programs under four readings took 1.8 s
   of CPU so and 67 s from the rows.
-- **Questions the files keep no sums for.** A minute, hour or day file keeps sums of twelve readings
+- **Questions the files keep no sums for.** A minute, hour or day file keeps sums of fifteen readings
   for each App and process group. `Points::asking` also takes any other reading a process row
   holds, a process or an executable of every App, the App that [started](#starter) each process, each
   App apart by that one, or a filter by name, by pid or by what started it. A read answers those from
@@ -1700,7 +1734,7 @@ type.
 
 Each column is measured first and then written a segment at a time, through a chunk of 128 KiB
 that is compressed into the file as it fills (Encodings). A minute of the most process rows a file
-holds, 131,072, stages four readings a pass, so its eighteen readings take five passes.
+holds, 131,072, stages four readings a pass, so its twenty readings take five passes.
 
 **What a seal costs**, *measured* on 2026-12-27 on this Mac with `recording_bench seal` on generated
 minutes, a quarter of the processes changing each second, beside the build that sealed FDMINUT4:

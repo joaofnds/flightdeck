@@ -15,8 +15,8 @@ use crate::names::{date_name, minute_name};
 use crate::open_file::{Appended, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
 use crate::second::{
     Absence, Attribution, DISK_WRITTEN_BYTES, MachineValue, NetworkBytes, NetworkRow,
-    PROCESS_GAUGE_FIRST, PROCESS_READINGS, ProcessIdentity, Second, SecondProcess, Series, Tick,
-    USER_NS, Usage,
+    PROCESS_READINGS, ProcessIdentity, Second, SecondProcess, Series, Tick, USER_NS, Usage,
+    process_gauge,
 };
 
 const SECOND_NS: u64 = 1_000_000_000;
@@ -152,7 +152,7 @@ fn write_sample(second: &mut Second, wall: u64, boot: u64) {
         }
         let mut usage = Usage::read(values);
         if tick != 2 {
-            for field in 0..PROCESS_GAUGE_FIRST {
+            for field in (0..PROCESS_READINGS).filter(|&field| !process_gauge(field)) {
                 usage.withhold(field, Absence::NoBaseline);
             }
         }

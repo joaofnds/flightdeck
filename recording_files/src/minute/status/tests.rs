@@ -99,8 +99,8 @@ fn a_status_seen_before_takes_a_number() {
 fn more_statuses_than_a_column_numbers_read_back() {
     // Goal: a status that comes back after its number went to another still reads as itself.
     // Method: write seventeen statuses twice over, one more than have a number.
-    let statuses: Vec<RowStatus> = (0..PROCESS_READINGS - 1)
-        .chain(0..PROCESS_READINGS - 1)
+    let statuses: Vec<RowStatus> = (0..17)
+        .chain(0..17)
         .map(|reading| {
             let usage = withholding(&[(reading, Absence::WentBack)]);
             RowStatus::of(&usage, Attribution::App).unwrap()
@@ -120,7 +120,7 @@ fn a_status_a_fault_made_is_refused() {
     // Goal: a damaged column never makes a reading absent that its rows do not have.
     // Method: read a number past the numbers, one no status had, a whole status that withholds
     // nothing, one past a process's attribution, and a coalition's with an attribution.
-    for codes in [&[18, 0][..], &[1, 0], &[17, 0], &[17, 1 << 57]] {
+    for codes in [&[18, 0][..], &[1, 0], &[17, 0], &[17, 1 << 63]] {
         assert_eq!(statuses_of::<PROCESS_READINGS>(codes, 1), Err(Refusal));
     }
     let past = 1_u64 << (3 * COALITION_READINGS);

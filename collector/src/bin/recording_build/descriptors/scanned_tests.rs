@@ -5,7 +5,9 @@ use super::*;
 use collector::descriptors::stream::Encoder;
 use collector::descriptors::{Choices, History as Enrolled};
 use recording_files::read::Place;
-use recording_files::second::{Attribution, ProcessIdentity, Second, SecondProcess, Usage};
+use recording_files::second::{
+    Attribution, PROCESS_READINGS, ProcessIdentity, Second, SecondProcess, Usage,
+};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -86,7 +88,7 @@ impl Recording {
             identity: self.identity,
             program: 0,
             attribution: Attribution::App,
-            usage: Usage::read([0; 18]),
+            usage: Usage::read([0; PROCESS_READINGS]),
         });
         let mut bytes = Encoder::buffer();
         Encoder::new(now.boot, None)

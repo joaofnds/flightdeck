@@ -6,7 +6,9 @@ use recording_files::exit as recorded;
 use recording_files::open_file::{
     Appended, DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader,
 };
-use recording_files::second::{FOOTPRINT_BYTES, PROCESS_GAUGE_FIRST, RESIDENT_BYTES, SYSTEM_NS};
+use recording_files::second::{
+    FOOTPRINT_BYTES, PROCESS_GAUGE_FIRST, PROCESS_GAUGES, RESIDENT_BYTES, SYSTEM_NS,
+};
 use std::num::NonZeroU64;
 
 #[test]
@@ -582,7 +584,8 @@ fn a_last_reading_adds_no_memory_at_the_tick_after_the_exit() {
 
 /// Whether what `row` used is unknown, and it held nothing at the tick.
 fn assert_nothing_known(row: &SecondProcess) {
-    let (counters, gauges) = row.usage.absences.split_at(PROCESS_GAUGE_FIRST);
+    let (counters, others) = row.usage.absences.split_at(PROCESS_GAUGE_FIRST);
+    let gauges = &others[..PROCESS_GAUGES];
     assert!(counters.iter().all(|&it| it == Some(Absence::ExitUnknown)));
     assert!(gauges.iter().all(|&it| it == Some(Absence::Gone)));
 }

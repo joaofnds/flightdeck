@@ -22,7 +22,7 @@ use crate::exit::ExitEvidence;
 use crate::machine::Kind;
 use crate::open_file::{DecodedEvent, FileCoalition, FileProcess, FileProgram, OpenTables, Rows};
 use crate::second::{
-    Absence, Attribution, COALITION_FASTEST_NS, PROCESS_READINGS, ProcessIdentity,
+    Absence, Attribution, COALITION_FASTEST_NS, PROCESS_READINGS_NO_NETWORK, ProcessIdentity,
 };
 use crate::summary::{AppSecond, MEASURES, MEASURES_LATER};
 use crate::varint::Cursor;
@@ -139,7 +139,7 @@ pub mod ids {
 /// How many readings a row of `kind` had.
 pub(super) fn readings(kind: RowKind) -> usize {
     match kind {
-        RowKind::Process => PROCESS_READINGS,
+        RowKind::Process => PROCESS_READINGS_NO_NETWORK,
         RowKind::Coalition => COALITION_FASTEST_NS,
     }
 }

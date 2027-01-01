@@ -10,11 +10,12 @@ use crate::convert::f64_from_u64;
 use crate::machine::Kind;
 use crate::second::{
     Absence, COALITION_CPU_NS, COALITION_DISK_READ_BYTES, COALITION_DISK_WRITTEN_BYTES,
-    COALITION_ENERGY_NJ, COALITION_FASTEST_NS, COALITION_FOOTPRINT_BYTES, COALITION_GAUGE_FIRST,
-    COALITION_IDLE_WAKEUPS, COALITION_INTERRUPT_WAKEUPS, CONTEXT_SWITCHES, CYCLES, DISK_READ_BYTES,
-    DISK_WRITTEN_BYTES, ENERGY_NJ, FASTEST_NS, FAULTS, FOOTPRINT_BYTES, IDLE_WAKEUPS, INSTRUCTIONS,
-    INTERRUPT_WAKEUPS, MACH_SYSCALLS, PAGEINS, PROCESS_GAUGE_FIRST, PROCESS_READINGS,
-    RESIDENT_BYTES, SYSTEM_NS, THREADS, UNIX_SYSCALLS, USER_NS,
+    COALITION_ENERGY_NJ, COALITION_FASTEST_NS, COALITION_FOOTPRINT_BYTES, COALITION_IDLE_WAKEUPS,
+    COALITION_INTERRUPT_WAKEUPS, COALITION_NETWORK_RECEIVED_BYTES, COALITION_NETWORK_SENT_BYTES,
+    CONTEXT_SWITCHES, CYCLES, DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FASTEST_NS, FAULTS,
+    FOOTPRINT_BYTES, IDLE_WAKEUPS, INSTRUCTIONS, INTERRUPT_WAKEUPS, MACH_SYSCALLS,
+    NETWORK_RECEIVED_BYTES, NETWORK_SENT_BYTES, PAGEINS, PROCESS_READINGS, RESIDENT_BYTES,
+    SYSTEM_NS, THREADS, UNIX_SYSCALLS, USER_NS, coalition_gauge, process_gauge,
 };
 use crate::varint::{Cursor, Writer};
 
@@ -216,9 +217,10 @@ impl Measure {
 }
 
 /// The measures the files keep sums of, the Overview's four first (CPU, memory, disk, power), so a
-/// page that draws them reads their columns in one read. The last two part the first by the kind of
-/// core it was spent on.
-pub const MEASURES: [Measure; 12] = [
+/// page that draws them reads their columns in one read. Those Flightdeck came to keep later follow
+/// the others, since a file tells them apart by their numbers: the two that part the first by the
+/// kind of core it was spent on, then the network's.
+pub const MEASURES: [Measure; 15] = [
     Measure {
         name: "cpu_ns",
         kind: Kind::Counter,
@@ -303,12 +305,36 @@ pub const MEASURES: [Measure; 12] = [
         coalition_readings: &[COALITION_CPU_NS, COALITION_FASTEST_NS],
         without_last: true,
     },
+    Measure {
+        name: "network_bytes",
+        kind: Kind::Counter,
+        readings: &[NETWORK_RECEIVED_BYTES, NETWORK_SENT_BYTES],
+        coalition_readings: &[
+            COALITION_NETWORK_RECEIVED_BYTES,
+            COALITION_NETWORK_SENT_BYTES,
+        ],
+        without_last: false,
+    },
+    Measure {
+        name: "network_received_bytes",
+        kind: Kind::Counter,
+        readings: &[NETWORK_RECEIVED_BYTES],
+        coalition_readings: &[COALITION_NETWORK_RECEIVED_BYTES],
+        without_last: false,
+    },
+    Measure {
+        name: "network_sent_bytes",
+        kind: Kind::Counter,
+        readings: &[NETWORK_SENT_BYTES],
+        coalition_readings: &[COALITION_NETWORK_SENT_BYTES],
+        without_last: false,
+    },
 ];
-/// The first of `MEASURES` that Flightdeck 0.8.19 and before kept no sums of. A file of theirs
-/// tells who ran and nothing of what those read.
+/// The first of `MEASURES` that Flightdeck 0.8.19 and before kept no sums of. It and each after it
+/// is in a file that has a column for it. Another file tells who ran and nothing of what those
+/// read.
 pub const MEASURES_LATER: usize = 10;
-/// The measure of every member that has those later ones: a process or coalition reads its CPU time
-/// and the parts of it at once.
+/// The measure whose members stand for those of a later one a file lacks: whoever ran has CPU time.
 pub const LATER_MEMBERS: usize = 0;
 const _: () = assert!(MEASURES_LATER < MEASURES.len());
 
@@ -379,12 +405,12 @@ const _: () = {
         let counter = matches!(kind, Kind::Counter);
         let mut at = 0_usize;
         while at < coalition_readings.len() {
-            assert!((coalition_readings[at] < COALITION_GAUGE_FIRST) == counter);
+            assert!(coalition_gauge(coalition_readings[at]) != counter);
             at = at.strict_add(1);
         }
         at = 0;
         while at < readings.len() {
-            assert!((readings[at] < PROCESS_GAUGE_FIRST) == counter);
+            assert!(process_gauge(readings[at]) != counter);
             at = at.strict_add(1);
         }
         if readings.len() == 1 {

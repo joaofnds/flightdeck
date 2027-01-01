@@ -12,8 +12,10 @@ use crate::bounds::{
 use crate::convert::usize_from_u32;
 use crate::read_at::ReadAt;
 use crate::second::{
-    COALITION_CPU_NS, COALITION_FASTEST_NS, COALITION_FOOTPRINT_BYTES, COALITION_GAUGE_FIRST,
-    COALITION_READINGS, FASTEST_NS, PROCESS_GAUGE_FIRST, PROCESS_READINGS, SYSTEM_NS, USER_NS,
+    COALITION_CPU_NS, COALITION_FASTEST_NS, COALITION_FOOTPRINT_BYTES,
+    COALITION_NETWORK_RECEIVED_BYTES, COALITION_NETWORK_SENT_BYTES, COALITION_READINGS, FASTEST_NS,
+    NETWORK_RECEIVED_BYTES, NETWORK_SENT_BYTES, PROCESS_READINGS, SYSTEM_NS, USER_NS,
+    coalition_gauge, process_gauge,
 };
 use crate::sparse::Codes;
 use crate::{ReadError, Refusal};
@@ -34,22 +36,31 @@ impl RowKind {
         }
     }
 
-    /// The part of its CPU time an owner spent on the Mac's fastest cores, which Flightdeck 0.8.19
-    /// and before did not record, and the readings of that CPU time.
-    fn part(self) -> (usize, &'static [usize]) {
+    /// The readings Flightdeck came to record after the first version of the format, each with the
+    /// readings it is a part of: how much of its CPU time an owner spent on the Mac's fastest
+    /// cores, after 0.8.19, the memory of a coalition, after 0.8.20, and the network, after 0.8.33.
+    fn later(self) -> &'static [(usize, &'static [usize])] {
         match self {
-            Self::Process => (FASTEST_NS, &[USER_NS, SYSTEM_NS]),
-            Self::Coalition => (COALITION_FASTEST_NS, &[COALITION_CPU_NS]),
+            Self::Process => &[
+                (FASTEST_NS, &[USER_NS, SYSTEM_NS]),
+                (NETWORK_RECEIVED_BYTES, &[]),
+                (NETWORK_SENT_BYTES, &[]),
+            ],
+            Self::Coalition => &[
+                (COALITION_FASTEST_NS, &[COALITION_CPU_NS]),
+                (COALITION_FOOTPRINT_BYTES, &[]),
+                (COALITION_NETWORK_RECEIVED_BYTES, &[]),
+                (COALITION_NETWORK_SENT_BYTES, &[]),
+            ],
         }
     }
 
     /// Whether reading `reading` is a gauge.
     pub(super) fn gauge(self, reading: usize) -> bool {
-        reading
-            >= match self {
-                Self::Process => PROCESS_GAUGE_FIRST,
-                Self::Coalition => COALITION_GAUGE_FIRST,
-            }
+        match self {
+            Self::Process => process_gauge(reading),
+            Self::Coalition => coalition_gauge(reading),
+        }
     }
 }
 
@@ -125,15 +136,11 @@ impl MinuteFile {
                 statuses_read(codes, reader, rows, statuses)?;
             }
         }
-        let (part, cpu) = kind.part();
-        if !self.holds_values(kind, part) {
-            for status in &mut *statuses {
-                status.withhold_part(part, cpu);
-            }
-        }
-        if kind == RowKind::Coalition && !self.holds_coalition_footprints() {
-            for status in statuses {
-                status.withhold_part(COALITION_FOOTPRINT_BYTES, &[]);
+        for &(reading, whole) in kind.later() {
+            if !self.holds_values(kind, reading) {
+                for status in &mut *statuses {
+                    status.withhold_part(reading, whole);
+                }
             }
         }
         Ok(())
@@ -161,8 +168,7 @@ impl MinuteFile {
         placed: &RowsPlaced,
         mut each: impl FnMut(usize, Option<i64>),
     ) -> Result<(), ReadError> {
-        let later = reading == kind.part().0
-            || (kind, reading) == (RowKind::Coalition, COALITION_FOOTPRINT_BYTES);
+        let later = kind.later().iter().any(|&(later, _)| later == reading);
         if later && !self.holds_values(kind, reading) {
             (0..placed.statuses.len()).for_each(|place| each(place, None));
             return Ok(());

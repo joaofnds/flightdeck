@@ -6,7 +6,10 @@ use std::io;
 
 use crate::Refusal;
 use crate::convert::u64_from_usize;
-use crate::second::{Absence, Attribution, COALITION_READINGS, PROCESS_READINGS, Usage};
+use crate::second::{
+    Absence, Attribution, COALITION_READINGS, NETWORK_RECEIVED_BYTES, NETWORK_SENT_BYTES,
+    PROCESS_READINGS, PROCESS_READINGS_NO_NETWORK, Usage,
+};
 use crate::sparse::Codes;
 
 #[cfg(test)]
@@ -15,22 +18,30 @@ mod tests;
 /// The bits of a reading's absence, whose reasons are 1 to 7, and 0 for a reading that is there.
 const ABSENCE_BITS: usize = 3;
 const ABSENCE: u64 = (1 << ABSENCE_BITS) - 1;
-/// Where the attribution lies, past the readings.
+/// The attribution's number, past the readings'.
 const ATTRIBUTION: usize = PROCESS_READINGS;
-const _: () = assert!((ATTRIBUTION + 1) * ABSENCE_BITS < 64);
-const _: () = assert!(COALITION_READINGS < PROCESS_READINGS);
 
-/// How far each reading's absence lies from the lowest bit, then the attribution.
+/// How far each reading's absence lies from the lowest bit, then the attribution. None ever moves,
+/// so the network's, which Flightdeck came to record later, lie past the attribution.
 const SHIFTS: [u32; PROCESS_READINGS + 1] = {
     let mut shifts = [0; PROCESS_READINGS + 1];
-    let mut index = 1;
-    while index < shifts.len() {
-        shifts[index] = shifts[index - 1] + 3;
-        index += 1;
+    let (mut reading, mut shift) = (0, 0);
+    while reading < PROCESS_READINGS_NO_NETWORK {
+        shifts[reading] = shift;
+        reading += 1;
+        shift += 3;
     }
+    shifts[ATTRIBUTION] = shift;
+    shifts[NETWORK_RECEIVED_BYTES] = shift + 3;
+    shifts[NETWORK_SENT_BYTES] = shift + 6;
     shifts
 };
 const _: () = assert!(ABSENCE_BITS == 3);
+const _: () = assert!(COALITION_READINGS <= NETWORK_RECEIVED_BYTES);
+/// The bits a process's status takes, and a coalition's.
+const PROCESS_BITS: u32 = SHIFTS[NETWORK_SENT_BYTES] + 3;
+const COALITION_BITS: u32 = SHIFTS[COALITION_READINGS - 1] + 3;
+const _: () = assert!(PROCESS_BITS < 64);
 
 /// What one row withholds, zero where that is nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -93,9 +104,9 @@ impl RowStatus {
     }
 
     /// Takes reading `reading` out, which the file is too old to hold, whatever its bits say of it.
-    /// `cpu` are the row's readings of CPU time where the reading is a part of that time.
-    pub(super) fn withhold_part(&mut self, reading: usize, cpu: &[usize]) {
-        let absence = Absence::of_part(cpu.iter().map(|&reading| self.absence(reading)));
+    /// `whole` are the row's readings it is a part of, if any.
+    pub(super) fn withhold_part(&mut self, reading: usize, whole: &[usize]) {
+        let absence = Absence::of_part(whole.iter().map(|&reading| self.absence(reading)));
         self.0 &= !ABSENCE.strict_shl(SHIFTS[reading]);
         self.withhold(reading, absence);
     }
@@ -172,13 +183,12 @@ impl<const READINGS: usize> StatusReader<READINGS> {
         }
         if code == WHOLE {
             let status = RowStatus(codes.next()?);
-            // Only a process's row has an attribution, whose bits follow its readings'.
-            let fields = if READINGS == PROCESS_READINGS {
-                READINGS.strict_add(1)
+            // Only a process's row has an attribution.
+            let bits = if READINGS == PROCESS_READINGS {
+                PROCESS_BITS
             } else {
-                READINGS
+                COALITION_BITS
             };
-            let bits = SHIFTS[fields.strict_sub(1)].strict_add(3);
             if status.whole() || status.0.strict_shr(bits) != 0 {
                 return Err(Refusal);
             }

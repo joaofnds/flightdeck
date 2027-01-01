@@ -2,7 +2,8 @@ use super::*;
 use crate::descriptors::selection::Selection;
 use recording_files::lifecycle::AppendPosition;
 use recording_files::second::{
-    Attribution, EventKind, ExitNoticed, Second, SecondEvent, SecondProcess, Usage,
+    Attribution, EventKind, ExitNoticed, PROCESS_READINGS, Second, SecondEvent, SecondProcess,
+    Usage,
 };
 
 const LIVE: u64 = 915;
@@ -316,7 +317,7 @@ fn row(identity: ProcessIdentity) -> SecondProcess {
         identity,
         program: 0,
         attribution: Attribution::App,
-        usage: Usage::read([0; 18]),
+        usage: Usage::read([0; PROCESS_READINGS]),
     }
 }
 

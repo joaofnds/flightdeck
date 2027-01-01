@@ -16,8 +16,8 @@ use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u32};
 use crate::crc::crc32c;
 use crate::interner::{Interned, Interner, InternerRoom, Key};
 use crate::second::{
-    COALITION_GAUGE_FIRST, PROCESS_GAUGE_FIRST, PROCESS_GAUGES, PROCESS_READINGS, PROGRAM_UNREAD,
-    ProcessIdentity, Second, SecondCoalition, SecondEvent, SecondProcess, Series, Usage,
+    PROCESS_GAUGE_FIRST, PROCESS_GAUGES, PROCESS_READINGS, PROGRAM_UNREAD, ProcessIdentity, Second,
+    SecondCoalition, SecondEvent, SecondProcess, Series, Usage, coalition_gauge, process_gauge,
 };
 use crate::varint::Writer;
 
@@ -39,7 +39,10 @@ pub(crate) use rows::{FAIL_MAP, fail_next_release, fail_next_reuse, peak_mapping
 
 /// The magic an open file's header starts with.
 pub const OPEN_MAGIC: [u8; 8] = *b"FDOPEN03";
-pub const FORMAT_VERSION: u64 = 4;
+pub const FORMAT_VERSION: u64 = 5;
+/// The version Flightdeck 0.8.23 to 0.8.33 wrote, whose rows of processes say nothing of the
+/// network.
+pub const FORMAT_VERSION_NO_NETWORK: u64 = 4;
 /// The version Flightdeck 0.8.21 and 0.8.22 wrote, which says of no process what started it.
 pub const FORMAT_VERSION_NO_STARTERS: u64 = 3;
 /// The version Flightdeck 0.8.20 wrote, whose rows of coalitions end before their memory.
@@ -612,7 +615,7 @@ impl OpenFileWriter {
         written = written.strict_add(self.records.item(sink, |writer| {
             writer.byte(ITEM_PROCESS_ROW)?;
             writer.unsigned(u64::from(number))?;
-            usage_encode(&stored, PROCESS_GAUGE_FIRST, attribution, writer)
+            usage_encode(&stored, process_gauge, attribution, writer)
         })?);
         self.counts.process_rows = self.counts.process_rows.strict_add(1);
         if let Some(slot) = slot {
@@ -689,7 +692,7 @@ impl OpenFileWriter {
         written = written.strict_add(self.records.item(sink, |writer| {
             writer.byte(ITEM_COALITION_ROW)?;
             writer.unsigned(u64::from(number))?;
-            usage_encode(&coalition.usage, COALITION_GAUGE_FIRST, 0, writer)
+            usage_encode(&coalition.usage, coalition_gauge, 0, writer)
         })?);
         self.counts.coalition_rows = self.counts.coalition_rows.strict_add(1);
         Ok(written)
@@ -917,11 +920,11 @@ fn gauges_stored(
 }
 
 /// Encodes a row's readings: the state byte, then, unless every reading is present and zero,
-/// the presence bits, each present value, counters before `counters_end` unsigned and the rest
-/// signed, and each absent reading's reason.
+/// the presence bits, each present value, signed where `gauge` says it is a level and unsigned
+/// where it is a counter, and each absent reading's reason.
 fn usage_encode<const READINGS: usize>(
     usage: &Usage<READINGS>,
-    counters_end: usize,
+    gauge: impl Fn(usize) -> bool,
     attribution: u8,
     writer: &mut Writer<'_>,
 ) -> Result<(), crate::Refusal> {
@@ -935,11 +938,11 @@ fn usage_encode<const READINGS: usize>(
     for reading in 0..READINGS {
         if usage.has(reading) {
             let value = usage.values[reading];
-            if reading < counters_end {
+            if gauge(reading) {
+                writer.signed(value)?;
+            } else {
                 assert!(value >= 0, "a counter's change is never negative");
                 writer.unsigned(value.cast_unsigned())?;
-            } else {
-                writer.signed(value)?;
             }
         }
     }

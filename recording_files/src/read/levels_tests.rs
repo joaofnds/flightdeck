@@ -11,7 +11,7 @@ use crate::lifecycle::{Outcome, no_steps};
 use crate::lines::{CpuLevel, Line, SecondReadings, line_value};
 use crate::names::{FileName, date_name, minute_name, name_parse};
 use crate::second::Second;
-use crate::summary::MEASURES;
+use crate::summary::measure_named;
 
 mod coverage;
 
@@ -184,7 +184,8 @@ fn an_older_minute_draws_what_the_same_minute_sealed_now_does() {
         .unwrap();
     let range = header.wall_minute * 60..(header.wall_minute + 1) * 60;
     let lines = [Line::CpuBusy, Line::LogicalCpuBusy(1), Line::FanSpeed(1)];
-    let measures: Vec<usize> = (0..MEASURES.len()).collect();
+    // Neither holds the network, whose unread members the older one counts for no reason.
+    let measures: Vec<usize> = (0..measure_named("network_bytes").unwrap()).collect();
     let drawn = |name: &str, minute: &[u8], level: Level| {
         let scratch = Scratch::new(name);
         let path = recording_path(&scratch.0);

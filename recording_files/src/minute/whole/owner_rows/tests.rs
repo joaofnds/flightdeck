@@ -200,10 +200,10 @@ fn columns_of_rows(valid: &[u8]) -> Vec<u64> {
             .count()
     };
     // Nothing reads a process's instructions on the fastest cores, which an older file holds, and
-    // it holds no memory of a coalition.
+    // it holds neither the memory of a coalition nor the network of either.
     let later = usize::from(magic_of(valid) == OLDER_MAGIC);
-    assert_eq!(values(RowKind::Process), PROCESS_READINGS - later);
-    assert_eq!(values(RowKind::Coalition), COALITION_READINGS - 2 * later);
+    assert_eq!(values(RowKind::Process), PROCESS_READINGS - 3 * later);
+    assert_eq!(values(RowKind::Coalition), COALITION_READINGS - 4 * later);
     held
 }
 

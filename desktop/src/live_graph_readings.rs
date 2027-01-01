@@ -18,6 +18,11 @@ const CHARGE_TOP_MIN: f32 = 100.0;
 /// A tenth of a megabyte a second, since most of what a Mac sends is less than a disk moves.
 const NETWORK_TOP_MIN: f32 = 0.1;
 
+const NETWORK: Units = Units {
+    top_min: NETWORK_TOP_MIN,
+    ..Units::of(Format::Rate, MEGABYTE)
+};
+
 /// How a graph gives a reading.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Units {
@@ -203,10 +208,7 @@ pub(crate) fn line_units(line: Line) -> Units {
         | Line::DiskRead
         | Line::DiskWritten
         | Line::DiskReadWritten => Units::of(Format::Rate, MEGABYTE),
-        Line::NetworkReceived | Line::NetworkSent => Units {
-            top_min: NETWORK_TOP_MIN,
-            ..Units::of(Format::Rate, MEGABYTE)
-        },
+        Line::NetworkReceived | Line::NetworkSent => NETWORK,
         // macOS counts these in pages, which say how much memory they are only as bytes.
         Line::Compressions | Line::Decompressions => Units::of(Format::Rate, MEGABYTE / PAGE_BYTES),
         Line::Pageins
@@ -255,6 +257,7 @@ pub(crate) fn measure_units(index: usize) -> ProcessUnits {
         "disk_bytes" | "disk_read_bytes" | "disk_written_bytes" => {
             Units::of(Format::Rate, MEGABYTE)
         }
+        "network_bytes" | "network_received_bytes" | "network_sent_bytes" => NETWORK,
         // Nanojoules per second.
         "energy_nj" => Units::of(Format::Watts, 1e9),
         "threads" => Units::of(Format::Count, 1.0),

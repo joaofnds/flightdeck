@@ -8,10 +8,11 @@ use recording_files::bounds::{LABEL_TEXT_BYTES_MAX, SECOND_PROCESSES_MAX};
 use recording_files::facts::{Facts, Level, facts_encode};
 use recording_files::machine::{CORE_STATE_STRIDE, STATES_MAX, code};
 use recording_files::second::{
-    Absence, Attribution, COALITION_FOOTPRINT_BYTES, COALITION_GAUGE_FIRST, COALITION_READINGS,
-    EventKind, FASTEST_NS, FOOTPRINT_BYTES, PROCESS_GAUGE_FIRST, PROCESS_READINGS, PROGRAM_UNREAD,
-    ProcessIdentity, ProgramUnavailable, SYSTEM_NS, Second, SecondCoalition, SecondEvent,
-    SecondProcess, Tick, USER_NS, Usage,
+    Absence, Attribution, COALITION_COUNTED, COALITION_FOOTPRINT_BYTES,
+    COALITION_NETWORK_RECEIVED_BYTES, COALITION_NETWORK_SENT_BYTES, COALITION_READINGS, EventKind,
+    FASTEST_NS, FOOTPRINT_BYTES, NETWORK_RECEIVED_BYTES, NETWORK_SENT_BYTES, PROCESS_GAUGE_FIRST,
+    PROCESS_GAUGES, PROCESS_READINGS, PROGRAM_UNREAD, ProcessIdentity, ProgramUnavailable,
+    SYSTEM_NS, Second, SecondCoalition, SecondEvent, SecondProcess, Tick, USER_NS, Usage,
 };
 use recording_files::steps::{
     COALITION_STEPS, PROCESS_STEPS, TIME_STEP_NS, change_kept, gauge_kept, sum_kept,
@@ -34,12 +35,16 @@ use crate::tracker::{EVENTS_PER_TICK_MAX, Event, EventCreation, EventIdentity};
 use machine::{MachineFill, MachineRead, MachineValues, fill_machine_temperatures};
 pub use observations::{Image, Lifetime, Observation, Source};
 
-/// The counters of a process: its readings before its gauges.
+/// The counters macOS keeps of a process: its readings before its gauges.
 pub(crate) const COUNTERS: usize = PROCESS_GAUGE_FIRST;
+/// The readings macOS gives of a process, its counters and its gauges. The ones after them, its
+/// network bytes, come from another source once the rows are filled.
+pub(crate) const SAMPLED: usize = COUNTERS + PROCESS_GAUGES;
 /// A process counter comes from a u64 or an i32, so even a negative task count
 /// leaves this value free to mark a missing baseline in live and displaced rows.
 pub(crate) const NO_COUNTER: i64 = i64::MIN;
 
+const _: () = assert!(SAMPLED == NETWORK_RECEIVED_BYTES);
 const _: () = assert!(STATES_MAX <= CORE_STATE_STRIDE);
 const _: () = assert!(SECOND_PROCESSES_MAX < (1 << u16::BITS) - 1);
 
@@ -135,7 +140,7 @@ struct ProcessTables<const PROCESS_ROWS: bool> {
 #[derive(Clone, Copy)]
 struct CoalitionSlot {
     id: u64,
-    counters: [u64; COALITION_GAUGE_FIRST],
+    counters: [u64; COALITION_COUNTED],
 }
 
 /// What a coalition no process of which was read counts for an App besides its totals.
@@ -1227,7 +1232,7 @@ impl<const PROCESS_ROWS: bool> ProcessTables<PROCESS_ROWS> {
         index: usize,
         baseline: Baseline,
         start: u64,
-        read: &[Option<i64>; PROCESS_READINGS],
+        read: &[Option<i64>; SAMPLED],
         missing: Absence,
     ) -> Usage<PROCESS_READINGS> {
         let values = usage_since(self.counters_at(baseline, start), read, missing);
@@ -1262,7 +1267,7 @@ impl<const PROCESS_ROWS: bool> ProcessTables<PROCESS_ROWS> {
         let mut values = usage_since(before, &readings, Absence::Gone);
         if running {
             // The memory is from before the exit, and the process holds none at the tick.
-            for gauge in COUNTERS..PROCESS_READINGS {
+            for gauge in COUNTERS..SAMPLED {
                 values.withhold(gauge, Absence::Gone);
             }
         }
@@ -1642,15 +1647,22 @@ fn usage_ended(reason: Absence) -> Usage<PROCESS_READINGS> {
     for counter in 0..COUNTERS {
         values.withhold(counter, reason);
     }
-    for gauge in COUNTERS..PROCESS_READINGS {
+    for gauge in COUNTERS..SAMPLED {
         values.withhold(gauge, Absence::Gone);
     }
+    withhold_network(&mut values);
     values
+}
+
+/// Leaves a process's network bytes unknown until what it sent and received is filled in.
+fn withhold_network(usage: &mut Usage<PROCESS_READINGS>) {
+    usage.withhold(NETWORK_RECEIVED_BYTES, Absence::NoBaseline);
+    usage.withhold(NETWORK_SENT_BYTES, Absence::NoBaseline);
 }
 
 /// Whether `read` shows CPU time past `before`. A reading that shows none can be the older of the
 /// two, and says nothing of what the process did after either.
-fn worked_since(before: &[i64; COUNTERS], read: &[Option<i64>; PROCESS_READINGS]) -> bool {
+fn worked_since(before: &[i64; COUNTERS], read: &[Option<i64>; SAMPLED]) -> bool {
     [USER_NS, SYSTEM_NS]
         .iter()
         .any(|&counter| read[counter].is_some_and(|now| now > before[counter]))
@@ -1660,12 +1672,14 @@ fn worked_since(before: &[i64; COUNTERS], read: &[Option<i64>; PROCESS_READINGS]
 /// gives a reason instead, gauges as read, and a reading `read` lacks withheld for `missing`.
 pub(crate) fn usage_since(
     before: Result<[i64; COUNTERS], Absence>,
-    read: &[Option<i64>; PROCESS_READINGS],
+    read: &[Option<i64>; SAMPLED],
     missing: Absence,
 ) -> Usage<PROCESS_READINGS> {
     let now = read.map(|value| value.unwrap_or(0));
-    let mut values = Usage::read(now);
-    for gauge in COUNTERS..PROCESS_READINGS {
+    let mut values = Usage::read([0; PROCESS_READINGS]);
+    values.values[..SAMPLED].copy_from_slice(&now);
+    withhold_network(&mut values);
+    for gauge in COUNTERS..SAMPLED {
         values.values[gauge] = gauge_kept(now[gauge], PROCESS_STEPS[gauge]);
     }
     for (reading, value) in read.iter().enumerate() {
@@ -1827,8 +1841,8 @@ fn fact_bytes(fact: Option<&crate::system::FactText>) -> Option<&[u8]> {
 /// A coalition's readings: what its counters gained since `before`, none where the tick before did
 /// not read it, and the memory listed for its processes, none where no listing covers the second.
 fn coalition_usage(
-    before: Option<[u64; COALITION_GAUGE_FIRST]>,
-    now: &[u64; COALITION_GAUGE_FIRST],
+    before: Option<[u64; COALITION_COUNTED]>,
+    now: &[u64; COALITION_COUNTED],
     footprint_bytes: Option<u64>,
 ) -> Usage<COALITION_READINGS> {
     let mut usage = Usage::read([0; COALITION_READINGS]);
@@ -1848,6 +1862,8 @@ fn coalition_usage(
             usage.values[COALITION_FOOTPRINT_BYTES] = gauge_kept(bytes, step);
         }
     }
+    usage.withhold(COALITION_NETWORK_RECEIVED_BYTES, Absence::NoBaseline);
+    usage.withhold(COALITION_NETWORK_SENT_BYTES, Absence::NoBaseline);
     usage
 }
 
@@ -1873,12 +1889,12 @@ pub(crate) fn identity_of(
 }
 
 /// A process's readings in the order of a second's, none where one passes an `i64`.
-fn readings_of(process: &Process) -> [Option<i64>; PROCESS_READINGS] {
+fn readings_of(process: &Process) -> [Option<i64>; SAMPLED] {
     process_readings(&process.usage, Some(&process.task))
 }
 
 /// An exit's final readings: its usage, without the task's counts, which an exit does not read.
-fn exit_readings(usage: &crate::processes::Usage) -> [Option<i64>; PROCESS_READINGS] {
+fn exit_readings(usage: &crate::processes::Usage) -> [Option<i64>; SAMPLED] {
     process_readings(usage, None)
 }
 
@@ -1887,7 +1903,7 @@ fn exit_readings(usage: &crate::processes::Usage) -> [Option<i64>; PROCESS_READI
 pub(crate) fn process_readings(
     usage: &crate::processes::Usage,
     task: Option<&crate::processes::Task>,
-) -> [Option<i64>; PROCESS_READINGS] {
+) -> [Option<i64>; SAMPLED] {
     let task_count = |count: fn(&crate::processes::Task) -> i64| task.map(count);
     [
         signed(usage.user_ns),

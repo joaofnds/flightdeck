@@ -18,8 +18,7 @@ use crate::convert::{u16_from_usize, u32_from_usize, u64_from_usize, usize_from_
 use crate::machine::Kind;
 use crate::read::Evidence;
 use crate::second::{
-    Absence, Attribution, COALITION_GAUGE_FIRST, COALITION_READINGS, PROCESS_READINGS,
-    ProgramUnavailable,
+    Absence, Attribution, COALITION_READINGS, PROCESS_READINGS, ProgramUnavailable, coalition_gauge,
 };
 use crate::sparse::Codes;
 use crate::steps::{MEASURE_STEPS, gauge_kept, sum_kept};
@@ -81,7 +80,7 @@ impl Member {
         absences: &[Option<Absence>; COALITION_READINGS],
     ) -> Option<Self> {
         let unrecorded = |&reading: &usize| {
-            reading >= COALITION_GAUGE_FIRST && absences[reading] == Some(Absence::NoBaseline)
+            coalition_gauge(reading) && absences[reading] == Some(Absence::NoBaseline)
         };
         if measure.coalition_readings.iter().all(unrecorded) {
             return None;

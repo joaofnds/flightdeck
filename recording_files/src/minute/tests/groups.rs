@@ -314,6 +314,9 @@ fn each_column_of_the_owners_seconds_keeps_the_measure_it_was_sealed_under() {
             "threads",
             "fastest_ns",
             "slower_ns",
+            "network_bytes",
+            "network_received_bytes",
+            "network_sent_bytes",
         ]
     );
 }

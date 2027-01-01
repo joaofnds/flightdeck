@@ -208,7 +208,8 @@ fn a_damaged_reading_of_one_minute_is_lost_only_from_that_reading() {
 fn a_minute_that_fails_its_checks_is_a_loss_of_every_reading() {
     // Goal: a minute file nothing can be read from leaves a loss where its seconds were, rather
     // than a lower reading, though the day's sums still hold the minute.
-    // Method: cut the recording's first minute file in half and ask for the faults by minute.
+    // Method: cut the recording's first minute file in half and ask for the faults by minute of the
+    // same Apps, since the minute can hold what ranks one before another.
     let scratch = Scratch::new("rows-minute-damaged");
     let (path, _process) = sealed(&scratch);
     let question = Question::new(By::App, &[faults()]);
@@ -218,7 +219,7 @@ fn a_minute_that_fails_its_checks_is_a_loss_of_every_reading() {
     let damaged = read(&path, ACROSS_MIDNIGHT, Level::Minute, asking(&question));
 
     let whole = Answer::to(&whole, &question, faults());
-    let damaged_answer = Answer::to(&damaged, &question, faults());
+    let damaged_answer = Answer::drawing(&damaged, damaged.ranking(&question, faults()), &whole);
     assert_eq!(damaged_answer.losses.refused, whole.losses.refused + 1);
     assert_eq!(damaged_answer.points[1..], whole.points[1..]);
     assert_eq!(damaged_answer.points[0].wall_second, RECORDED.start);

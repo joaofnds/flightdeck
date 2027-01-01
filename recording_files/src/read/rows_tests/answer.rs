@@ -39,11 +39,22 @@ impl Point {
 
 impl Answer {
     pub(super) fn of(points: &Points, ranking: Ranking<'_>) -> Self {
+        Self::drawn(points, ranking, None)
+    }
+
+    /// The same with the points of the owners `other` draws, whatever they rank here.
+    pub(super) fn drawing(points: &Points, ranking: Ranking<'_>, other: &Self) -> Self {
+        let keys: Vec<Key> = other.owners.iter().map(|(key, _)| key.clone()).collect();
+        Self::drawn(points, ranking, Some(&keys))
+    }
+
+    fn drawn(points: &Points, ranking: Ranking<'_>, ranked_as: Option<&[Key]>) -> Self {
         let owners = RankedOwners::of(ranking, &points.owners, &points.seconds).unwrap();
         let keys: Vec<Key> = (owners.ranked().iter())
             .map(|owner| (owner.kind, owner.key.clone()))
             .collect();
-        let drawn = &keys[..keys.len().min(2)];
+        let ranked = ranked_as.unwrap_or(&keys);
+        let drawn = &ranked[..ranked.len().min(2)];
         let series = OwnerPoints::of(
             (ranking, points.level()),
             drawn,

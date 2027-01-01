@@ -10,9 +10,12 @@ use crate::lines::LineCode;
 use crate::machine::Kind;
 use crate::minute::{Observed, RowKind};
 use crate::read::Evidence;
-use crate::second::{COALITION_FASTEST_NS, FASTEST_NS, PROCESS_READINGS, Series};
+use crate::second::{
+    COALITION_FASTEST_NS, FASTEST_NS, NETWORK_RECEIVED_BYTES, NETWORK_SENT_BYTES, PROCESS_READINGS,
+    Series,
+};
 use crate::steps::{MEASURE_STEPS, gauge_kept, sum_kept};
-use crate::summary::{AppSummary, LineSummary, MEASURES, MEASURES_LATER};
+use crate::summary::{AppSummary, LineSummary, MEASURES, MEASURES_LATER, measure_named};
 use crate::test_files::{EVERY_ITEM_OLDER, EVERY_ITEM_OPEN, columns_of, columns_written};
 
 fn open_file() -> DecodedFile {
@@ -20,6 +23,12 @@ fn open_file() -> DecodedFile {
     let read = OpenFileReader::new().read(EVERY_ITEM_OPEN, &mut file);
     assert!(!read.stopped_early);
     file
+}
+
+/// The measures whose unread members both versions count for the same reasons. Neither holds the
+/// network, of which the older one says only who ran.
+fn measures_compared() -> std::ops::Range<usize> {
+    0..measure_named("network_bytes").unwrap()
 }
 
 fn held(bytes: &[u8]) -> Result<HeldMinute, ReadError> {
@@ -50,7 +59,7 @@ fn groups_observed(bytes: &[u8]) -> Vec<(usize, usize, usize, Observed)> {
     let apps = minute.apps(bytes).unwrap().len();
     let groups = minute.groups(bytes, apps).unwrap().len();
     let mut seconds = Vec::new();
-    for measure in 0..MEASURES.len() {
+    for measure in measures_compared() {
         minute
             .group_seconds_each(bytes, (measure, groups), 0..groups, |group, second, one| {
                 seconds.push((measure, group, second, *one));
@@ -122,7 +131,7 @@ fn hour_taken(bytes: &[u8]) -> HourTaken {
             .unwrap();
     }
     let mut owners = Vec::new();
-    for measure in 0..MEASURES.len() {
+    for measure in measures_compared() {
         for (by_group, count) in [(false, apps), (true, groups)] {
             minute
                 .hour_owners_each(
@@ -221,15 +230,16 @@ fn each_column_id_of_an_older_minute_names_what_reads_it_now() {
             Column::Machine(30),
         ),
     ];
-    // A coalition's last reading came later, and a process's place of the time on the fastest
-    // cores held the instructions run there.
+    // A coalition's last reading came later, and so did a process's network. Its place of the time
+    // on the fastest cores held the instructions run there.
     for (kind, readings) in [
         (Process, PROCESS_READINGS),
         (Coalition, COALITION_FASTEST_NS),
     ] {
         made.push((older_ids::presence(kind), Column::RowSeconds(kind)));
         made.push((older_ids::absences(kind), Column::RowStatuses(kind)));
-        let taken = (0..readings).filter(|&reading| kind == Coalition || reading != FASTEST_NS);
+        let later = [FASTEST_NS, NETWORK_RECEIVED_BYTES, NETWORK_SENT_BYTES];
+        let taken = (0..readings).filter(|reading| kind == Coalition || !later.contains(reading));
         made.extend(taken.map(|reading| {
             let id = older_ids::values(kind, reading);
             (id, Column::RowValues(kind, reading))

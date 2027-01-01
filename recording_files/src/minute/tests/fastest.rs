@@ -6,7 +6,8 @@ use super::{DecodedFile, MinuteFile, OpenFileReader, member_second, open_minute,
 use crate::minute::{MINUTE_MAGIC, Observed, RowKind};
 use crate::second::{
     Absence, COALITION_CPU_NS, COALITION_FASTEST_NS, COALITION_FOOTPRINT_BYTES, COALITION_READINGS,
-    FASTEST_NS, PROCESS_READINGS, SYSTEM_NS, USER_NS, Usage,
+    FASTEST_NS, NETWORK_RECEIVED_BYTES, NETWORK_SENT_BYTES, PROCESS_READINGS, SYSTEM_NS, USER_NS,
+    Usage,
 };
 use crate::summary::{MEASURES, MEASURES_LATER, measure_named};
 use crate::test_files::{EVERY_ITEM_OPEN, columns_of, columns_written};
@@ -20,7 +21,10 @@ fn sealed_before(minute: &[u8]) -> Vec<u8> {
             ids::column_of(column.id),
             Some(
                 Column::GroupSums(MEASURES_LATER..)
-                    | Column::RowValues(RowKind::Process, FASTEST_NS)
+                    | Column::RowValues(
+                        RowKind::Process,
+                        FASTEST_NS | NETWORK_RECEIVED_BYTES | NETWORK_SENT_BYTES
+                    )
                     | Column::RowValues(
                         RowKind::Coalition,
                         COALITION_FASTEST_NS | COALITION_FOOTPRINT_BYTES
@@ -28,7 +32,7 @@ fn sealed_before(minute: &[u8]) -> Vec<u8> {
             )
         )
     });
-    assert_eq!(columns.0.len(), kept - 5);
+    assert_eq!(columns.0.len(), kept - 10);
     columns_written(&columns, MINUTE_MAGIC).unwrap()
 }
 
@@ -78,13 +82,17 @@ fn a_minute_of_an_older_version_says_nobody_read_the_time_on_the_fastest_cores()
 fn a_minute_of_an_older_version_keeps_every_other_reading() {
     // Goal: an update loses nothing of the recording it finds.
     // Method: read a minute whole as it is sealed now and as 0.8.19 sealed it, and compare each
-    // row, those of the first without their time on the fastest cores and their coalitions' memory.
+    // row, those of the first without their time on the fastest cores, their network and their
+    // coalitions' memory.
     let now = sealed(&open_minute(60, 25));
     let before = whole(&sealed_before(&now));
     let mut now = whole(&now);
     for row in &mut now.process_rows {
         let cpu = [USER_NS, SYSTEM_NS].map(|reading| row.usage.absences[reading]);
         row.usage.withhold(FASTEST_NS, Absence::of_part(cpu));
+        for reading in [NETWORK_RECEIVED_BYTES, NETWORK_SENT_BYTES] {
+            row.usage.withhold(reading, Absence::NoBaseline);
+        }
     }
     for row in &mut now.coalition_rows {
         let cpu = [row.usage.absences[COALITION_CPU_NS]];

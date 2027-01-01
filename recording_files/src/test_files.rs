@@ -49,6 +49,9 @@ pub(crate) const EVERY_ITEM_OPEN: &[u8] = include_bytes!("../fixtures/minute4/ev
 pub(crate) const EVERY_ITEM_OLDER: &[u8] = include_bytes!("../fixtures/minute4/every_item.minute");
 /// Six seconds of six processes and one coalition, as Flightdeck 0.8.20's open file.
 pub(crate) const COALITIONS_OPEN: &[u8] = include_bytes!("../fixtures/minute5/coalitions.open");
+/// Eight seconds of four processes, as Flightdeck 0.8.30's open file and as the minute it sealed.
+pub(crate) const NO_NETWORK_OPEN: &[u8] = include_bytes!("../fixtures/minute5/no_network.open");
+pub(crate) const NO_NETWORK_MINUTE: &[u8] = include_bytes!("../fixtures/minute5/no_network.minute");
 
 /// The summary of a span of a line that read `readings`, computed apart from `LineSummary`'s own
 /// merge: their count and sum, and the highest value, of the earliest name among equals.

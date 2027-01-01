@@ -12,14 +12,17 @@ use crate::held_minute::HeldMinute;
 use crate::machine::{Kind, code};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
 use crate::second::{
-    Absence, Attribution, EventKind, Label, MachineValue, PROCESS_READINGS, PROGRAM_UNREAD,
-    ProcessIdentity, ProgramUnavailable, RESIDENT_BYTES, Second, SecondCoalition, SecondEvent,
-    SecondProcess, Series, THREADS, Tick, USER_NS, Usage,
+    Absence, Attribution, COALITION_CPU_NS, COALITION_FASTEST_NS, COALITION_FOOTPRINT_BYTES,
+    COALITION_NETWORK_RECEIVED_BYTES, COALITION_NETWORK_SENT_BYTES, COALITION_READINGS, EventKind,
+    Label, MachineValue, PROCESS_READINGS, PROGRAM_UNREAD, ProcessIdentity, ProgramUnavailable,
+    RESIDENT_BYTES, Second, SecondCoalition, SecondEvent, SecondProcess, Series, THREADS, Tick,
+    USER_NS, Usage,
 };
 use crate::summary::{AppSecond, MEASURES, Measure};
 use crate::test_files::{FACTS_TWO_LEVELS, ReadsCounted, columns_of, minute_with_codes};
 
 mod coalition_memory;
+mod external_network;
 mod fastest;
 mod groups;
 mod hour;
@@ -93,10 +96,7 @@ fn second_at(second: &mut Second, offset: u64, processes: u64) {
     second.coalitions.push(SecondCoalition {
         coalition: 5,
         program: PROGRAM_UNREAD,
-        usage: Usage::read(
-            [0, 0, offset * 7, 0, 0, 0, 0, 0, 0, offset * 3, 81_920]
-                .map(|value| i64::try_from(value).unwrap()),
-        ),
+        usage: coalition_usage(offset),
     });
     if offset == 10 {
         second.events.push(SecondEvent {
@@ -107,6 +107,17 @@ fn second_at(second: &mut Second, offset: u64, processes: u64) {
             program: 0,
         });
     }
+}
+
+/// What `second_at`'s coalition has in the second at `offset`.
+fn coalition_usage(offset: u64) -> Usage<COALITION_READINGS> {
+    let mut values = [0; COALITION_READINGS];
+    values[COALITION_CPU_NS] = offset * 7;
+    values[COALITION_FASTEST_NS] = offset * 3;
+    values[COALITION_FOOTPRINT_BYTES] = 81_920;
+    values[COALITION_NETWORK_RECEIVED_BYTES] = offset * 900;
+    values[COALITION_NETWORK_SENT_BYTES] = offset * 11;
+    Usage::read(values.map(|value| i64::try_from(value).unwrap()))
 }
 
 /// The open file of a minute of `seconds` seconds, read back as a seal reads it. Process 2 has
@@ -283,6 +294,8 @@ fn open_minute_of_coalitions(seconds: u64, processes: u64, coalitions: u64) -> D
                         5,
                         coalition,
                         16_384 * (1 + (offset + coalition) % 5),
+                        offset * 1_400,
+                        coalition * 60,
                     ]
                     .map(|value| i64::try_from(value).unwrap()),
                 ),
@@ -873,10 +886,10 @@ fn open_minute_withholding() -> DecodedFile {
         }
         if offset == 7 {
             for reading in 0..PROCESS_READINGS {
-                let absence = if reading < crate::second::PROCESS_GAUGE_FIRST {
-                    Absence::ExitUnknown
-                } else {
+                let absence = if crate::second::process_gauge(reading) {
                     Absence::Gone
+                } else {
+                    Absence::ExitUnknown
                 };
                 second.processes[3].usage.withhold(reading, absence);
             }
@@ -1103,12 +1116,12 @@ fn processes_and_events_out_of_order_read_back() {
 
 /// The length and CRC32C of each chunked seal. The adjacent test compares both seal paths.
 const SEALED: [(&str, usize, u32); 6] = [
-    ("sixty seconds of twelve processes", 7_249, 2_450_953_242),
-    ("withheld readings", 2_823, 127_967_302),
-    ("400 whole-Mac series a second", 7_375, 993_824_172),
-    ("sixty seconds of 2,000 processes", 332_410, 3_101_716_371),
-    ("1,200 Apps", 101_129, 1_976_970_580),
-    ("every line of a full second", 10_501, 3_968_553_295),
+    ("sixty seconds of twelve processes", 7_797, 4_147_512_011),
+    ("withheld readings", 3_122, 966_050_942),
+    ("400 whole-Mac series a second", 7_923, 4_055_944_939),
+    ("sixty seconds of 2,000 processes", 333_016, 2_080_093_357),
+    ("1,200 Apps", 101_446, 812_880_055),
+    ("every line of a full second", 11_049, 2_569_253_844),
 ];
 
 #[test]
@@ -1261,7 +1274,7 @@ fn each_column_id_names_the_column_it_was_made_for() {
         })
     };
     made.extend(values(Process, PROCESS_READINGS));
-    made.extend(values(Coalition, crate::second::COALITION_READINGS));
+    made.extend(values(Coalition, COALITION_READINGS));
     made.extend(
         (0..MEASURES.len()).map(|measure| (ids::group_sums(measure), Column::GroupSums(measure))),
     );
@@ -1749,7 +1762,7 @@ fn two_ticks_of_coalitions() -> DecodedFile {
             second.coalitions.push(SecondCoalition {
                 coalition,
                 program: PROGRAM_UNREAD,
-                usage: Usage::read([0; crate::second::COALITION_READINGS]),
+                usage: Usage::read([0; COALITION_READINGS]),
             });
         }
     })

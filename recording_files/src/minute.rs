@@ -88,7 +88,7 @@ pub mod ids {
     use super::RowKind;
     use crate::convert::u64_from_usize;
     use crate::second::{
-        COALITION_FOOTPRINT_BYTES, COALITION_READINGS, FASTEST_NS, PROCESS_READINGS,
+        COALITION_READINGS, FASTEST_NS, PROCESS_READINGS, PROCESS_READINGS_NO_NETWORK,
     };
     use crate::summary::MEASURES;
 
@@ -142,15 +142,13 @@ pub mod ids {
     /// The values of reading `reading` of each row of `kind`.
     #[must_use]
     pub fn row_values(kind: RowKind, reading: usize) -> u64 {
-        let readings = match kind {
-            RowKind::Process => PROCESS_READINGS,
-            RowKind::Coalition => COALITION_READINGS,
-        };
-        assert!(reading < readings);
+        assert!(reading < readings(kind));
         // Until Flightdeck 0.8.19 the place of the time on the fastest cores held the instructions
-        // run there, so the time has a number past every reading's.
+        // run there, so the time has the number past those of the readings of that version, and the
+        // readings recorded later come after it.
         let number = match kind {
-            RowKind::Process if reading == FASTEST_NS => PROCESS_READINGS,
+            RowKind::Process if reading == FASTEST_NS => PROCESS_READINGS_NO_NETWORK,
+            RowKind::Process if reading >= PROCESS_READINGS_NO_NETWORK => reading.strict_add(1),
             RowKind::Process | RowKind::Coalition => reading,
         };
         table(kind) | VALUES | u64_from_usize(number)
@@ -158,12 +156,22 @@ pub mod ids {
 
     /// The readings of a row of `kind`, in the order of their columns.
     pub(in crate::minute) fn readings_in_order(kind: RowKind) -> impl Iterator<Item = usize> {
-        let (readings, last) = match kind {
-            RowKind::Process => (PROCESS_READINGS, FASTEST_NS),
-            RowKind::Coalition => (COALITION_READINGS, COALITION_FOOTPRINT_BYTES),
+        let (moved, later) = match kind {
+            RowKind::Process => (Some(FASTEST_NS), PROCESS_READINGS_NO_NETWORK),
+            RowKind::Coalition => (None, COALITION_READINGS),
         };
-        let before = (0..readings).filter(move |&reading| reading != last);
-        before.chain(std::iter::once(last))
+        (0..later)
+            .filter(move |&reading| Some(reading) != moved)
+            .chain(moved)
+            .chain(later..readings(kind))
+    }
+
+    /// How many readings a row of `kind` has.
+    fn readings(kind: RowKind) -> usize {
+        match kind {
+            RowKind::Process => PROCESS_READINGS,
+            RowKind::Coalition => COALITION_READINGS,
+        }
     }
 
     /// What a minute file's column holds, as its id names it.
@@ -212,21 +220,19 @@ pub mod ids {
         if let Some(measure) = (0..MEASURES.len()).find(|&measure| group_sums(measure) == id) {
             return Some(Column::GroupSums(measure));
         }
-        [
-            (RowKind::Process, PROCESS_READINGS),
-            (RowKind::Coalition, COALITION_READINGS),
-        ]
-        .into_iter()
-        .find_map(|(kind, readings)| {
-            if row_seconds(kind) == id {
-                return Some(Column::RowSeconds(kind));
-            }
-            if row_statuses(kind) == id {
-                return Some(Column::RowStatuses(kind));
-            }
-            let reading = (0..readings).find(|&reading| row_values(kind, reading) == id)?;
-            Some(Column::RowValues(kind, reading))
-        })
+        [RowKind::Process, RowKind::Coalition]
+            .into_iter()
+            .find_map(|kind| {
+                if row_seconds(kind) == id {
+                    return Some(Column::RowSeconds(kind));
+                }
+                if row_statuses(kind) == id {
+                    return Some(Column::RowStatuses(kind));
+                }
+                let reading =
+                    (0..readings(kind)).find(|&reading| row_values(kind, reading) == id)?;
+                Some(Column::RowValues(kind, reading))
+            })
     }
 }
 

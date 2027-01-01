@@ -9,7 +9,7 @@ use crate::minute::values::ValuesWriter;
 use crate::second::{
     Absence, Attribution, COALITION_CPU_NS, COALITION_READINGS, PROCESS_READINGS, USER_NS, Usage,
 };
-use crate::summary::AppSecond;
+use crate::summary::{AppSecond, MEASURES};
 use crate::test_files::{codes_pushed, codes_read};
 use crate::varint::zigzag;
 
@@ -203,6 +203,9 @@ macro_rules! refused_members_cases {
     )*};
 }
 
+/// A withheld state of the measure past the last one, at two bits a measure.
+const PAST_MEASURES: u64 = 1 << (2 * MEASURES.len());
+
 fn past_a_second() -> u64 {
     zigzag(i64::try_from(SECOND_MEMBERS_MAX + 1).unwrap())
 }
@@ -213,7 +216,7 @@ refused_members_cases! {
     refuses_more_odd_members_than_a_file_holds_rows: |codes| codes[6] = u64::MAX;
     refuses_an_odd_member_past_the_file: |codes| codes[7] = zigzag(3);
     refuses_an_odd_member_that_withholds_nothing: |codes| codes[8] = 0;
-    refuses_an_odd_member_that_withholds_a_measure_there_is_not: |codes| codes[8] = 1 << 24;
+    refuses_an_odd_member_that_withholds_a_measure_there_is_not: |codes| codes[8] = PAST_MEASURES;
     refuses_more_alike_than_a_u32: |codes| codes[9] = u64::from(u32::MAX);
     refuses_more_odd_members_than_the_group_has: |codes| codes[9] = 2;
     refuses_odd_members_out_of_order: |codes| (codes[10], codes[11]) = (0, 1);

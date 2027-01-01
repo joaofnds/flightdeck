@@ -7,10 +7,11 @@ use std::ops::Range;
 
 use super::{
     FORMAT_VERSION, FORMAT_VERSION_NO_FASTEST, FORMAT_VERSION_NO_FOOTPRINTS,
-    FORMAT_VERSION_NO_STARTERS, GaugeTable, Gauges, ITEM_COALITION, ITEM_COALITION_NAMED,
-    ITEM_COALITION_ROW, ITEM_EVENT, ITEM_EXIT, ITEM_LABEL, ITEM_MACHINE, ITEM_NETWORK,
-    ITEM_PROCESS, ITEM_PROCESS_ROW, ITEM_PROGRAM, ITEM_STARTER, ITEM_TICK, OPEN_MAGIC, OpenHeader,
-    PIECE_LAST, RECORD_HEADER, RECORD_PIECE, Rows, STATE_ATTRIBUTION, STATE_IDLE,
+    FORMAT_VERSION_NO_NETWORK, FORMAT_VERSION_NO_STARTERS, GaugeTable, Gauges, ITEM_COALITION,
+    ITEM_COALITION_NAMED, ITEM_COALITION_ROW, ITEM_EVENT, ITEM_EXIT, ITEM_LABEL, ITEM_MACHINE,
+    ITEM_NETWORK, ITEM_PROCESS, ITEM_PROCESS_ROW, ITEM_PROGRAM, ITEM_STARTER, ITEM_TICK,
+    OPEN_MAGIC, OpenHeader, PIECE_LAST, RECORD_HEADER, RECORD_PIECE, Rows, STATE_ATTRIBUTION,
+    STATE_IDLE,
 };
 use crate::bounds::{
     COALITION_ROWS_MAX, EVENTS_MAX, FACTS_BYTES_MAX, LABEL_TEXT_BYTES_MAX, LABELS_MAX,
@@ -24,9 +25,10 @@ use crate::crc::crc32c;
 use crate::read_at::ReadAt;
 use crate::second::{
     Absence, Attribution, COALITION_CPU_NS, COALITION_FASTEST_NS, COALITION_FOOTPRINT_BYTES,
-    COALITION_GAUGE_FIRST, COALITION_READINGS, FASTEST_NS, Label, MachineValue, NetworkBytes,
-    NetworkRow, PROCESS_GAUGE_FIRST, PROCESS_GAUGES, PROCESS_READINGS, ProcessIdentity, SYSTEM_NS,
-    Series, Tick, USER_NS, Usage,
+    COALITION_NETWORK_RECEIVED_BYTES, COALITION_READINGS, FASTEST_NS, Label, MachineValue,
+    NetworkBytes, NetworkRow, PROCESS_GAUGE_FIRST, PROCESS_GAUGES, PROCESS_READINGS,
+    PROCESS_READINGS_NO_NETWORK, ProcessIdentity, SYSTEM_NS, Series, Tick, USER_NS, Usage,
+    coalition_gauge, process_gauge,
 };
 use crate::varint::Cursor;
 use crate::{ReadError, Refusal};
@@ -320,7 +322,7 @@ impl DecodedFile {
     /// Startup may hold the open prefix and one minute together. Reserve the row limits
     /// without touching unused pages and return the mappings as each file drops.
     pub(crate) fn for_recovery() -> std::io::Result<Self> {
-        const { assert!(2 * Self::RECOVERY_ROW_BYTES <= 108 * 1_024 * 1_024) };
+        const { assert!(2 * Self::RECOVERY_ROW_BYTES <= 118 * 1_024 * 1_024) };
         Ok(Self {
             process_rows: Rows::mapped(PROCESS_ROWS_MAX)?,
             coalition_rows: Rows::mapped(COALITION_ROWS_MAX)?,
@@ -1219,6 +1221,7 @@ impl RecordReader {
         }
         counts.version = match cursor.unsigned()? {
             version @ (FORMAT_VERSION
+            | FORMAT_VERSION_NO_NETWORK
             | FORMAT_VERSION_NO_STARTERS
             | FORMAT_VERSION_NO_FOOTPRINTS
             | FORMAT_VERSION_NO_FASTEST) => version,
@@ -1367,7 +1370,9 @@ impl<V: Visit> Items<'_, V> {
             super::journal::ITEM_RUN if self.counts.journal => return self.read_run(cursor),
             ITEM_PROGRAM => return self.program_read(cursor),
             ITEM_PROCESS => return self.process_read(cursor),
-            ITEM_STARTER if version == FORMAT_VERSION => return self.starter_read(cursor),
+            ITEM_STARTER if version > FORMAT_VERSION_NO_STARTERS => {
+                return self.starter_read(cursor);
+            }
             ITEM_COALITION | ITEM_COALITION_NAMED => {
                 let id = cursor.unsigned()?;
                 let program = if tag == ITEM_COALITION_NAMED {
@@ -1563,11 +1568,7 @@ impl<V: Visit> Items<'_, V> {
         }
         let process = u32_from_usize(cursor.index(lengths.processes)?);
         self.network.rows[row] = self.network.processes[usize_from_u32(process)];
-        let (mut usage, attribution) = usage_read::<PROCESS_READINGS>(cursor, PROCESS_GAUGE_FIRST)?;
-        if self.counts.version == FORMAT_VERSION_NO_FASTEST {
-            let cpu = [USER_NS, SYSTEM_NS].map(|reading| usage.absences[reading]);
-            usage.withhold(FASTEST_NS, Absence::of_part(cpu));
-        }
+        let (mut usage, attribution) = process_usage_read(cursor, self.counts.version)?;
         let prior = self.gauges.get(process);
         let mut next = prior;
         for gauge in 0..PROCESS_GAUGES {
@@ -1596,7 +1597,7 @@ impl<V: Visit> Items<'_, V> {
 /// Reads a row's readings as `usage_encode` wrote them.
 fn usage_read<const READINGS: usize>(
     cursor: &mut Cursor<'_>,
-    counters_end: usize,
+    gauge: impl Fn(usize) -> bool,
 ) -> Result<(Usage<READINGS>, Attribution), Refusal> {
     let state = cursor.byte()?;
     if state & !(STATE_IDLE | STATE_ATTRIBUTION) != 0 {
@@ -1614,10 +1615,10 @@ fn usage_read<const READINGS: usize>(
     }
     for reading in 0..READINGS {
         if usage.has(reading) {
-            usage.values[reading] = if reading < counters_end {
-                i64::try_from(cursor.unsigned()?).map_err(|_| Refusal)?
-            } else {
+            usage.values[reading] = if gauge(reading) {
                 cursor.signed()?
+            } else {
+                i64::try_from(cursor.unsigned()?).map_err(|_| Refusal)?
             };
         }
     }
@@ -1629,38 +1630,66 @@ fn usage_read<const READINGS: usize>(
     Ok((usage, attribution))
 }
 
+/// Reads a process's readings as a file of `version` holds them.
+fn process_usage_read(
+    cursor: &mut Cursor<'_>,
+    version: u64,
+) -> Result<(Usage<PROCESS_READINGS>, Attribution), Refusal> {
+    if version > FORMAT_VERSION_NO_NETWORK {
+        return usage_read(cursor, process_gauge);
+    }
+    let (mut usage, attribution) =
+        usage_older_read::<PROCESS_READINGS_NO_NETWORK, _>(cursor, process_gauge)?;
+    if version == FORMAT_VERSION_NO_FASTEST {
+        let cpu = [USER_NS, SYSTEM_NS].map(|reading| usage.absences[reading]);
+        usage.withhold(FASTEST_NS, Absence::of_part(cpu));
+    }
+    Ok((usage, attribution))
+}
+
 /// Reads a coalition's readings as a file of `version` holds them.
 fn coalition_usage_read(
     cursor: &mut Cursor<'_>,
     version: u64,
 ) -> Result<Usage<COALITION_READINGS>, Refusal> {
-    match version {
-        FORMAT_VERSION_NO_FASTEST => coalition_usage_older::<COALITION_FASTEST_NS>(cursor),
-        FORMAT_VERSION_NO_FOOTPRINTS => coalition_usage_older::<COALITION_FOOTPRINT_BYTES>(cursor),
-        _ => Ok(usage_read::<COALITION_READINGS>(cursor, COALITION_GAUGE_FIRST)?.0),
-    }
+    let gauge = coalition_gauge;
+    let (usage, _attribution) = match version {
+        FORMAT_VERSION_NO_FASTEST => {
+            let (mut usage, attribution) =
+                usage_older_read::<COALITION_FASTEST_NS, _>(cursor, gauge)?;
+            let cpu = [usage.absences[COALITION_CPU_NS]];
+            usage.withhold(COALITION_FASTEST_NS, Absence::of_part(cpu));
+            (usage, attribution)
+        }
+        FORMAT_VERSION_NO_FOOTPRINTS => {
+            usage_older_read::<COALITION_FOOTPRINT_BYTES, _>(cursor, gauge)?
+        }
+        FORMAT_VERSION_NO_STARTERS | FORMAT_VERSION_NO_NETWORK => {
+            usage_older_read::<COALITION_NETWORK_RECEIVED_BYTES, _>(cursor, gauge)?
+        }
+        _ => usage_read(cursor, gauge)?,
+    };
+    Ok(usage)
 }
 
-/// Reads a coalition's row of a version that held only the first `OLDER` of its readings, all of
-/// them counters.
-fn coalition_usage_older<const OLDER: usize>(
+/// Reads a row of a version that held only the first `OLDER` of today's readings.
+fn usage_older_read<const OLDER: usize, const READINGS: usize>(
     cursor: &mut Cursor<'_>,
-) -> Result<Usage<COALITION_READINGS>, Refusal> {
-    const { assert!(OLDER <= COALITION_GAUGE_FIRST) };
-    let (read, _attribution) = usage_read::<OLDER>(cursor, OLDER)?;
-    let mut usage = Usage::read([0; COALITION_READINGS]);
+    gauge: impl Fn(usize) -> bool,
+) -> Result<(Usage<READINGS>, Attribution), Refusal> {
+    const { assert!(OLDER < READINGS) };
+    let (read, attribution) = usage_read::<OLDER>(cursor, gauge)?;
+    let mut usage = Usage::read([0; READINGS]);
     usage.values[..OLDER].copy_from_slice(&read.values);
     for (reading, absence) in read.absences.iter().enumerate() {
         if let Some(absence) = absence {
             usage.withhold(reading, *absence);
         }
     }
-    if OLDER <= COALITION_FASTEST_NS {
-        let cpu = [read.absences[COALITION_CPU_NS]];
-        usage.withhold(COALITION_FASTEST_NS, Absence::of_part(cpu));
+    for reading in OLDER..READINGS {
+        usage.withhold(reading, Absence::NoBaseline);
     }
-    usage.withhold(COALITION_FOOTPRINT_BYTES, Absence::NoBaseline);
-    Ok(usage)
+    Ok((usage, attribution))
 }
 
 fn series_read(cursor: &mut Cursor<'_>) -> Result<Series, Refusal> {

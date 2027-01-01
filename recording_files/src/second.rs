@@ -13,8 +13,9 @@ use crate::varint::{Cursor, Writer};
 
 /// The readings of a process: CPU time in user and system mode, energy, instructions, the part of
 /// its CPU time it spent on the Mac's fastest cores, cycles, idle and interrupt wakeups, page-ins,
-/// disk bytes read and written, faults, context switches, Mach and Unix system calls, then the
-/// gauges, resident memory, memory footprint and threads.
+/// disk bytes read and written, faults, context switches, Mach and Unix system calls, the gauges,
+/// resident memory, memory footprint and threads, then the network bytes it received and sent on
+/// every interface but loopback.
 pub const PROCESS_READING_NAMES: [&str; PROCESS_READINGS] = [
     "user_ns",
     "system_ns",
@@ -34,8 +35,10 @@ pub const PROCESS_READING_NAMES: [&str; PROCESS_READINGS] = [
     "resident_bytes",
     "footprint_bytes",
     "threads",
+    "network_received_bytes",
+    "network_sent_bytes",
 ];
-pub const PROCESS_READINGS: usize = 18;
+pub const PROCESS_READINGS: usize = 20;
 pub const USER_NS: usize = 0;
 pub const SYSTEM_NS: usize = 1;
 pub const ENERGY_NJ: usize = 2;
@@ -54,15 +57,20 @@ pub const UNIX_SYSCALLS: usize = 14;
 pub const RESIDENT_BYTES: usize = 15;
 pub const FOOTPRINT_BYTES: usize = 16;
 pub const THREADS: usize = 17;
-/// The first gauge among a process's readings. The readings before it are counters, stored as
-/// their change since the previous tick of the run.
+pub const NETWORK_RECEIVED_BYTES: usize = 18;
+pub const NETWORK_SENT_BYTES: usize = 19;
+/// The first gauge among a process's readings. The readings before the gauges and after them are
+/// counters, stored as their change since the previous tick of the run.
 pub const PROCESS_GAUGE_FIRST: usize = RESIDENT_BYTES;
-pub const PROCESS_GAUGES: usize = PROCESS_READINGS - PROCESS_GAUGE_FIRST;
+pub const PROCESS_GAUGES: usize = THREADS + 1 - PROCESS_GAUGE_FIRST;
+/// How many readings a process had before Flightdeck recorded its network, in the files of 0.8.33
+/// and before.
+pub(crate) const PROCESS_READINGS_NO_NETWORK: usize = NETWORK_RECEIVED_BYTES;
 /// A coalition's totals: the counters macOS keeps of it, tasks started and exited, CPU time,
 /// interrupt and idle wakeups, disk bytes read and written, GPU time, energy and the part of its
-/// CPU time it spent on the Mac's fastest cores, then a gauge, the memory footprints of its
-/// processes added up.
-pub const COALITION_READINGS: usize = 11;
+/// CPU time it spent on the Mac's fastest cores, then what its processes add up to, a gauge, their
+/// memory footprints, and the network bytes they received and sent.
+pub const COALITION_READINGS: usize = 13;
 pub const COALITION_CPU_NS: usize = 2;
 pub const COALITION_INTERRUPT_WAKEUPS: usize = 3;
 pub const COALITION_IDLE_WAKEUPS: usize = 4;
@@ -72,12 +80,28 @@ pub const COALITION_GPU_NS: usize = 7;
 pub const COALITION_ENERGY_NJ: usize = 8;
 pub const COALITION_FASTEST_NS: usize = 9;
 pub const COALITION_FOOTPRINT_BYTES: usize = 10;
-/// The first gauge among a coalition's readings, as `PROCESS_GAUGE_FIRST` is among a process's.
-pub const COALITION_GAUGE_FIRST: usize = COALITION_FOOTPRINT_BYTES;
+pub const COALITION_NETWORK_RECEIVED_BYTES: usize = 11;
+pub const COALITION_NETWORK_SENT_BYTES: usize = 12;
+/// How many of a coalition's readings macOS counts itself, which come before the others.
+pub const COALITION_COUNTED: usize = COALITION_FOOTPRINT_BYTES;
 
-const _: () = assert!(THREADS == PROCESS_READINGS - 1);
+/// Whether reading `reading` of a process is a gauge.
+#[must_use]
+pub const fn process_gauge(reading: usize) -> bool {
+    assert!(reading < PROCESS_READINGS);
+    PROCESS_GAUGE_FIRST <= reading && reading < PROCESS_GAUGE_FIRST + PROCESS_GAUGES
+}
+
+/// Whether reading `reading` of a coalition is a gauge.
+#[must_use]
+pub const fn coalition_gauge(reading: usize) -> bool {
+    assert!(reading < COALITION_READINGS);
+    reading == COALITION_FOOTPRINT_BYTES
+}
+
 const _: () = assert!(PROCESS_GAUGES == 3);
-const _: () = assert!(COALITION_FOOTPRINT_BYTES == COALITION_READINGS - 1);
+const _: () = assert!(NETWORK_SENT_BYTES == PROCESS_READINGS - 1);
+const _: () = assert!(COALITION_NETWORK_SENT_BYTES == COALITION_READINGS - 1);
 
 /// Why a reading is absent from a second. Zero is no reason, so a decoder refuses it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,6 +240,14 @@ impl<const READINGS: usize> Usage<READINGS> {
         self.present &= !(1 << reading);
         self.values[reading] = 0;
         self.absences[reading] = Some(absence);
+    }
+
+    /// Puts reading `reading` in, at `value`.
+    pub fn measure(&mut self, reading: usize, value: i64) {
+        assert!(reading < READINGS);
+        self.present |= 1 << reading;
+        self.values[reading] = value;
+        self.absences[reading] = None;
     }
 }
 
