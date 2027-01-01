@@ -1307,7 +1307,12 @@ version before it could delete the files of another magic and build them again.
   children only when it reports no omissions, every listed minute of it is one of its sources
   in name and inode, and the requested columns pass their checks. Where a source has no file
   any more, the period is all there is of that minute, so it stands even beside a minute it was
-  not made from, and the read takes that minute too. Verify the tick counts and
+  not made from, and the read takes that minute too. A day's file stands for none of its hours
+  once the retention period let go of its first ones, even where the user keeps readings for longer
+  since, so the read takes the hours left. Otherwise a week would show hours that no shorter range
+  can, as on 2026-12-26, when a day's file held half an hour the recording had deleted. A recording
+  begins so in a day whose first hour or minute file is later than midnight and that no other day
+  comes before. Verify the tick counts and
   the identity of each peak before accepting the result. A failed
   attempt contributes no values or App totals. Its children can still supply them.
 - **Hours without a file.** At spans longer than a minute, the reader adds up the minutes of an hour

@@ -1332,6 +1332,9 @@ struct DayListing<'a> {
     inodes: &'a BTreeMap<FileName, u64>,
     listed: &'a [FileName],
     last: bool,
+    /// The wall hour the recording begins in, where that is in this day, and the day's first hour
+    /// otherwise. The day's file may hold an hour before it, which the retention period let go of.
+    first_hour: u64,
 }
 
 impl DayListing<'_> {
@@ -2128,6 +2131,7 @@ impl Reader {
                     listed: &names,
                     inodes: &inodes,
                     last: listing == DAY_LISTINGS,
+                    first_hour: days_listed_first_hour(root, wall_day, &names)?,
                 };
                 if listed(self, &listing)? {
                     break;
@@ -2568,6 +2572,34 @@ fn day_opened(root: &Directory, wall_day: u64) -> Result<Option<Directory>, Read
             io::ErrorKind::InvalidData => Err(ReadError::Refused),
             _ => Err(ReadError::of(&error)),
         },
+    }
+}
+
+/// The wall hour the recording in `root` begins in, where that is in wall day `wall_day`, whose
+/// directory holds the files `names`, and the day's first hour otherwise. The retention period lets
+/// go of the oldest hour first, so a day that lost its first hours to it has no day before it. A
+/// day left with its own file alone lost its hours another way, and the file is all there is of
+/// them.
+fn days_listed_first_hour(
+    root: &Directory,
+    wall_day: u64,
+    names: &[FileName],
+) -> Result<u64, ReadError> {
+    let midnight = wall_day.strict_mul(24);
+    let hours = names.iter().filter_map(|name| match *name {
+        FileName::Hour { wall_hour, .. } => Some(wall_hour),
+        FileName::Minute { wall_minute, .. } => Some(wall_minute / 60), // floors to its hour
+        _ => None,
+    });
+    let first = hours.min().unwrap_or(midnight);
+    let day_file = |name: &FileName| matches!(name, FileName::Day { .. });
+    if first == midnight || !names.iter().any(day_file) {
+        return Ok(midnight);
+    }
+    match day_opened(root, wall_day.saturating_sub(1)) {
+        Ok(None) => Ok(first),
+        Ok(Some(_)) | Err(ReadError::Refused) => Ok(midnight),
+        Err(error) => Err(error),
     }
 }
 

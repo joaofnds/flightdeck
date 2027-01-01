@@ -206,6 +206,77 @@ fn an_hour_the_period_cuts_is_drawn_until_its_newest_reading_has_passed() {
     assert_eq!(seconds_drawn(&past), []);
 }
 
+/// A recording under a period of a day, in `directory`, whose first hour that period let go of
+/// after the day's file was made from it.
+fn first_hour_let_go(directory: &Path) -> (PathBuf, Mac, Process) {
+    let (path, mut mac, mut process) = appended_run(directory, START, 150);
+    period_set(&path, DAY);
+    process.appender.close();
+    mac.wait(14 * HOUR);
+    passes(&mut process, &mac, 4);
+    // The hour's newest reading passes the period, and the next hour's does not.
+    mac.wait(10 * HOUR - 15);
+    passes(&mut process, &mac, 1);
+    (path, mac, process)
+}
+
+#[test]
+fn a_longer_period_brings_back_no_hour_the_shorter_one_let_go_of() {
+    // Goal: a chart of a week starts where a chart of an hour does, since neither can show a
+    // reading the recording deleted.
+    // Method: have a day's file made, let go of the day's first hour, keep readings for a week,
+    // and read both hours at every level a day's file answers and at one it does not.
+    let scratch = Scratch::new("let-go-longer");
+    let (path, _mac, _process) = first_hour_let_go(&scratch.0);
+    period_set(&path, 7 * DAY);
+
+    let drawn = |level| {
+        let points = read(&path, level, RANGE.start..RANGE.start + 2 * HOUR);
+        assert!(!points.incomplete());
+        seconds_drawn(&points)
+    };
+
+    let hour = RANGE.start + HOUR;
+    assert_eq!(drawn(Level::Minute), [hour]);
+    assert_eq!(drawn(Level::TenMinutes), [hour]);
+    assert_eq!(drawn(Level::Hour), [hour]);
+}
+
+#[test]
+fn an_hour_lost_after_the_recordings_first_day_is_drawn_from_its_days_file() {
+    // Goal: an hour whose file is lost stays on a chart for as long as the day's file holds it.
+    // Method: lose the first hour of a day that another day comes before, and read its spans.
+    let scratch = Scratch::new("let-go-lost");
+    let (path, _mac, _process) = first_hour_let_go(&scratch.0);
+    period_set(&path, 7 * DAY);
+    std::fs::create_dir(path.join("2026-11-30")).unwrap();
+
+    let points = read(&path, Level::Hour, RANGE.start..RANGE.start + 2 * HOUR);
+
+    assert_eq!(seconds_drawn(&points), [RANGE.start, RANGE.start + HOUR]);
+}
+
+#[test]
+fn a_day_that_lost_every_hour_is_drawn_from_its_file() {
+    // Goal: a day's file is not taken for what a shorter period let go of where it is all there is.
+    // Method: let a day's minutes go, lose each of its hour files, and read its spans.
+    let scratch = Scratch::new("let-go-day-alone");
+    let (path, mut mac, mut process) = recorded(&scratch.0);
+    mac.wait(2 * DAY);
+    passes(&mut process, &mac, 4);
+    for lost in [START / HOUR, START / HOUR + 1] {
+        let hour = |name: &FileName| match *name {
+            FileName::Hour { wall_hour, .. } => wall_hour == lost,
+            _ => false,
+        };
+        std::fs::remove_file(file_named(&path, hour)).unwrap();
+    }
+
+    let points = read(&path, Level::Hour, RANGE.start..RANGE.start + 2 * HOUR);
+
+    assert_eq!(seconds_drawn(&points), [RANGE.start, RANGE.start + HOUR]);
+}
+
 #[test]
 fn a_clock_set_back_into_an_hour_let_go_adds_to_it() {
     // Goal: nothing the recording still holds is lost to a wall clock that goes back.

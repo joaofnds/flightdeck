@@ -579,7 +579,8 @@ impl Coverage {
     /// Whether the file, as `listing` holds it, stands for the minutes it was made from. A minute
     /// that is gone, let go of once its hour had its file or lost, leaves the file all there is of
     /// it. While every one of them is there, a minute changed or added since the build says more
-    /// than the file, so the read takes the minutes.
+    /// than the file, so the read takes the minutes. A day's file stands for none of its hours once
+    /// the recording let go of one, whose readings would otherwise come back under a longer period.
     fn matches(&self, name: FileName, listing: &DayListing<'_>, cutoff: u64) -> bool {
         let Some(inode) = self.inode else {
             let listed = |(name, inode): &(FileName, u64)| listing.inodes.get(name) == Some(inode);
@@ -590,6 +591,10 @@ impl Coverage {
         }
         if matches!(name, FileName::Minute { .. }) {
             return true;
+        }
+        let oldest = self.sources.first();
+        if oldest.is_some_and(|(minute, _)| let_go(minute, listing)) {
+            return false;
         }
         let mut current = self.current(name, listing, cutoff);
         current.all(|minute| self.sources.binary_search(&minute).is_ok())
@@ -637,7 +642,14 @@ impl Coverage {
     }
 }
 
-/// Whether `listing` holds no file of the minute, run and part of `source`, which `cutoff` keeps.
+/// Whether the recording let go of the hour of the minute file `source` whole.
+fn let_go(source: &FileName, listing: &DayListing<'_>) -> bool {
+    matches!(*source, FileName::Minute { wall_minute, .. }
+        if wall_minute / 60 < listing.first_hour) // floors to the hour
+}
+
+/// Whether `listing` holds no file of the minute, run and part of `source`, which `cutoff` keeps
+/// and the recording did not let go of with its hour.
 fn source_gone(source: &FileName, listing: &DayListing<'_>, cutoff: u64) -> bool {
     let FileName::Minute {
         wall_minute,
@@ -655,7 +667,7 @@ fn source_gone(source: &FileName, listing: &DayListing<'_>, cutoff: u64) -> bool
         stamp,
     };
     let mut files = listing.inodes.range(stamped(0)..=stamped(u64::MAX));
-    stamp >= cutoff && files.next().is_none()
+    stamp >= cutoff && !let_go(source, listing) && files.next().is_none()
 }
 
 #[derive(Clone)]
