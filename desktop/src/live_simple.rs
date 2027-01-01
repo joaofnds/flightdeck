@@ -11,6 +11,7 @@ use crate::live_board_ids as id;
 use crate::live_graphs::shipped;
 use crate::live_projection::MAIN_PROGRAM;
 use crate::live_purpose::Purpose;
+use crate::live_split_recorded::SplitRecorded;
 
 #[path = "live_simple_flow.rs"]
 pub(crate) mod flow;
@@ -74,7 +75,8 @@ impl Part {
             Self::Memory => Some(Column::Memory),
             Self::Power => Some(Column::Power),
             Self::Disk => Some(Column::Disk),
-            Self::Network | Self::Graphics | Self::Temperature => None,
+            Self::Network => Some(Column::Network),
+            Self::Graphics | Self::Temperature => None,
         }
     }
 
@@ -98,7 +100,8 @@ impl Part {
         match self {
             Self::Processor | Self::Power => 8.0,
             Self::Disk => 5.0,
-            Self::Memory | Self::Network | Self::Graphics | Self::Temperature => 0.0,
+            Self::Network => 1.0,
+            Self::Memory | Self::Graphics | Self::Temperature => 0.0,
         }
     }
 
@@ -220,6 +223,10 @@ pub(crate) struct Readings {
     pub(crate) when: When,
     /// The lines of the part's chart, in the order it draws them.
     pub(crate) lines: Vec<Heard>,
+    /// How much of the time has the Apps of those lines.
+    pub(crate) split: SplitRecorded,
+    /// For the network, what the whole Mac received and what it sent.
+    pub(crate) ways: Option<[Heard; 2]>,
     /// All the Mac has of it, in the chart's unit, where that has an end.
     pub(crate) all: Option<f32>,
     /// macOS's own verdict on the part now, none while the page speaks of an earlier time.
@@ -262,8 +269,10 @@ pub(crate) fn begun() -> Spoken {
 /// What the page says of `part`.
 pub(crate) fn spoken(part: Part, readings: &Readings) -> Spoken {
     let mut said = match part {
-        Part::Processor | Part::Memory | Part::Power | Part::Disk => by_app(part, readings),
-        Part::Network => network(readings),
+        Part::Network if readings.split != SplitRecorded::Whole => network_apart(readings),
+        Part::Processor | Part::Memory | Part::Power | Part::Disk | Part::Network => {
+            by_app(part, readings)
+        }
         Part::Graphics => graphics(readings),
         Part::Temperature => temperature(readings),
     };
@@ -393,6 +402,7 @@ fn by_app(part: Part, readings: &Readings) -> Spoken {
     if value == 0.0 {
         let idle = match part {
             Part::Power => "The Mac drew no power".to_owned(),
+            Part::Network => format!("The network {was} idle"),
             _ => format!("The disk {was} idle"),
         };
         return Spoken {
@@ -443,6 +453,7 @@ fn words_of(part: Part) -> [&'static str; 3] {
             "the work done",
         ],
         Part::Power => ["the power", "used the most power", "the total"],
+        Part::Network => ["the network's data", "used the network most", "the data"],
         _ => ["the disk's data", "used the disk most", "the data"],
     }
 }
@@ -452,8 +463,8 @@ fn did(part: Part) -> &'static str {
     match part {
         Part::Memory => "held",
         Part::Power => "used",
-        Part::Disk => "moved",
-        Part::Processor | Part::Network | Part::Graphics | Part::Temperature => "did",
+        Part::Disk | Part::Network => "moved",
+        Part::Processor | Part::Graphics | Part::Temperature => "did",
     }
 }
 
@@ -487,9 +498,14 @@ fn of_no_app(
     let (mac, used, of) = match part {
         Part::Processor => ("The Mac", "used", " of its processor"),
         Part::Power => ("The Mac", "drew", ""),
+        Part::Network => ("The Mac", "moved", ""),
         _ => ("The disk", "moved", ""),
     };
     let reading = format_of(part).reading(Some(value));
+    let headline = match part {
+        Part::Network => network_moved(readings, value),
+        _ => format!("{mac} {used} {reading}{of}{average}"),
+    };
     let mut owners = vec![match leader {
         Some(_) => format!("{} of it belongs to no app.", percent(without)),
         None => "None of it belongs to an app.".into(),
@@ -512,7 +528,7 @@ fn of_no_app(
     let beside = beside_mean(part, readings, whole, mac);
     lines.extend((!beside.is_empty()).then_some(beside));
     Spoken {
-        headline: format!("{mac} {used} {reading}{of}{average} {}", when.words),
+        headline: format!("{headline} {}", when.words),
         lines,
     }
 }
@@ -546,48 +562,55 @@ fn memory(leader: Option<&Heard>, whole_line: Vec<String>, readings: &Readings) 
     }
 }
 
-fn network(readings: &Readings) -> Spoken {
+/// What the whole Mac received and sent, which adds up to `value` a second: how fast at one second
+/// and how much over a range.
+fn network_moved(readings: &Readings, value: f32) -> String {
     let when = &readings.when;
-    let [received, sent] = readings.lines.as_slice() else {
+    let amount = |way: &Heard| {
+        let rate = way.value?;
+        Some(if when.second {
+            Format::Rate.reading(Some(rate))
+        } else {
+            decimal_bytes(rate * seconds_f32(way.facts.seconds_read))
+        })
+    };
+    let ways = readings.ways.as_ref();
+    let amounts = ways.and_then(|[received, sent]| amount(received).zip(amount(sent)));
+    let Some((received, sent)) = amounts else {
+        let average = if when.second { "" } else { " on average" };
+        let rate = Format::Rate.reading(Some(value));
+        return format!("The Mac moved {rate} over the network{average}");
+    };
+    format!("The Mac received {received} and sent {sent}")
+}
+
+/// What the page says of the network over a time the recording does not have the Apps of, or not
+/// all along. The part of an App is then one of a shorter time than the whole Mac's, so the
+/// headline names none.
+fn network_apart(readings: &Readings) -> Spoken {
+    let when = &readings.when;
+    let whole = readings.lines.last();
+    let Some((whole, value)) = whole.and_then(|whole| Some((whole, whole.value?))) else {
         return unread(readings);
     };
-    let (Some(received_rate), Some(sent_rate)) = (received.value, sent.value) else {
-        return unread(readings);
+    let beside = beside_mean(Part::Network, readings, whole, "It");
+    let apps = match readings.split {
+        SplitRecorded::Since(began) => {
+            let began = at_time(began, when, "at");
+            let said = format!("Flightdeck began to record which app it was for {began}.");
+            let leader = leader(&readings.lines);
+            let most = leader.map(|name| format!("{name} has moved the most since then."));
+            std::iter::once(said).chain(most).collect()
+        }
+        _ => vec!["Flightdeck didn't record which app it was for then.".into()],
     };
-    let headline = if when.second {
-        format!(
-            "The Mac received {} and sent {} {}",
-            Format::Rate.reading(received.value),
-            Format::Rate.reading(sent.value),
-            when.words
-        )
-    } else {
-        let moved =
-            |rate: f32, line: &Heard| decimal_bytes(rate * seconds_f32(line.facts.seconds_read));
-        format!(
-            "The Mac received {} and sent {} {}",
-            moved(received_rate, received),
-            moved(sent_rate, sent),
-            when.words
-        )
-    };
-    let mut first = Vec::new();
-    first.extend(missed(readings, received));
-    // The graph's tallest peak is the one a reader asks about, whichever way it went.
-    let highest = |line: &Heard| line.facts.highest.map_or(0.0, |highest| highest.value);
-    let (busier, words) = if highest(sent) > highest(received) {
-        (sent, ("Sending", " sent"))
-    } else {
-        (received, ("Receiving", " received"))
-    };
-    first.extend(peak_sentence((busier, Format::Rate), when, words));
-    let mut lines = Vec::new();
-    lines.extend((!first.is_empty()).then_some(first));
-    lines.push(vec![
-        "This counts the whole Mac.".into(),
-        "Flightdeck doesn't record which app it was for yet.".into(),
-    ]);
-    Spoken { headline, lines }
+    Spoken {
+        headline: format!("{} {}", network_moved(readings, value), when.words),
+        lines: [beside, apps]
+            .into_iter()
+            .filter(|said| !said.is_empty())
+            .collect(),
+    }
 }
 
 fn graphics(readings: &Readings) -> Spoken {
@@ -718,12 +741,17 @@ fn whole_line(part: Part, value: f32, readings: &Readings, whole: &Heard) -> Vec
         Part::Processor => format!("The Mac used {amount} of its processor"),
         Part::Memory => format!("The Mac had {amount} in use"),
         Part::Power => format!("The Mac drew {amount}"),
+        Part::Network => network_moved(readings, value),
         _ => format!("The disk moved {amount}"),
     };
     if when.second {
         return vec![format!("{used}.")];
     }
-    let mut said = vec![format!("{used} on average.")];
+    let mut said = vec![match part {
+        // It tells of all that was moved and not of a mean.
+        Part::Network => format!("{used}."),
+        _ => format!("{used} on average."),
+    }];
     said.extend(beside_mean(part, readings, whole, "It"));
     said
 }

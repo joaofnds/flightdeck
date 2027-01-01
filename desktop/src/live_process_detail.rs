@@ -28,6 +28,7 @@ use crate::live_graphs::LEVELS_UNNAMED;
 use crate::live_icons::{Icon, icon};
 use crate::live_projection::TableList;
 use crate::live_purpose::view::Explained;
+use crate::live_split_recorded::START_SECONDS;
 use crate::live_words::words;
 use num_traits::ToPrimitive;
 
@@ -48,6 +49,14 @@ const HELD_LET_GO: &str = "Single processes are kept for one day. Go back to pic
 const NEWEST_HOUR: &str = "Only the newest hour of the range is searched. To search another \
                            hour, go back and drag across it on a graph, or hold a second.";
 const NETWORK_PARTIAL: &str = "macOS gave no count for some of its connections.";
+/// What the traffic of a process counts, where the recording holds the bytes macOS counted for it.
+const NETWORK_EXTERNAL: &str = "What macOS counted between this process and everything outside \
+                                this Mac.";
+/// As `NETWORK_EXTERNAL`, where it holds only the counts of its sockets.
+const NETWORK_SOCKETS: &str = "What macOS counted at this process's connections in this second. \
+                               Some web traffic can be missing.";
+const NETWORK_WITHIN: &str = "What went over connections that stay on this Mac, such as to \
+                              another app on it. Some of it can be missing.";
 /// Said once a search goes on for long.
 const SEARCHING: &str = "Searching the recording…";
 const READING_COUNTERS: &str = "Reading process counters…";
@@ -546,6 +555,89 @@ fn process_bytes(bytes: u64) -> Option<String> {
     Some(decimal_bytes(megabytes.to_f32()?))
 }
 
+/// What the card says of the traffic of a process.
+struct Traffic {
+    /// What it received and what it sent.
+    ways: [String; 2],
+    /// What of the traffic stayed within this Mac, none where `ways` say it and where none did.
+    within: Option<String>,
+    /// What `ways` count.
+    counted: &'static str,
+    /// Whether macOS gave no count of some of the connections `ways` add up.
+    partial: bool,
+}
+
+impl Traffic {
+    /// None where a stretch of seconds holds no reading of it. A second held says so by its dashes.
+    fn of(detail: &Detail) -> Option<Self> {
+        let sockets = detail.held.as_ref().map(|held| held.network.as_ref());
+        let bytes = detail.observed.network_bytes;
+        if bytes != [None; 2] {
+            let ways = bytes.map(|bytes| bytes.and_then(process_bytes));
+            let since = process_network_since(detail);
+            return Some(Self {
+                ways: ways.map(|way| way.map_or_else(|| "–".into(), |way| way + &since)),
+                within: sockets.flatten().and_then(process_network_within),
+                counted: NETWORK_EXTERNAL,
+                partial: false,
+            });
+        }
+        let sockets = sockets?;
+        let ways = sockets.map_or([None, None], process_network);
+        Some(Self {
+            ways: ways.map(|way| way.unwrap_or_else(|| "–".into())),
+            within: None,
+            counted: NETWORK_SOCKETS,
+            partial: sockets.is_some_and(|bytes| bytes.partial),
+        })
+    }
+
+    fn view(self) -> Div {
+        let [received, sent] = self.ways;
+        let partial = self.partial;
+        let partial = partial
+            .then(|| note(NETWORK_PARTIAL).debug_selector(|| "process-network-partial".into()));
+        let within = self.within.map(|within| {
+            let selector = format!("process-network-within:{within}");
+            fact_said("Within this Mac", within, Some(NETWORK_WITHIN))
+                .debug_selector(move || selector.clone())
+        });
+        facts()
+            .child(fact_said(
+                "Network in",
+                received.clone(),
+                Some(self.counted),
+            ))
+            .child(fact_said("Network out", sent.clone(), Some(self.counted)))
+            .children(within)
+            .debug_selector(move || format!("process-network:{received}:{sent}"))
+            .children(partial)
+    }
+}
+
+/// Since when the traffic of a process was read, where it was sampled for longer before than a
+/// recorder takes to read it from its start. An older Flightdeck recorded none of it.
+fn process_network_since(detail: &Detail) -> String {
+    let observed = &detail.observed;
+    let sampled = observed.seconds.as_ref().map(|seconds| *seconds.start());
+    match (sampled, observed.network_first) {
+        (Some(sampled), Some(read)) if read > sampled + START_SECONDS => {
+            format!(" since {}", clock_dated(read, today_or(read), false))
+        }
+        _ => String::new(),
+    }
+}
+
+/// What a process moved over connections that stay on this Mac, none where that is nothing.
+fn process_network_within(bytes: &NetworkBytes) -> Option<String> {
+    if [bytes.loopback_rx, bytes.loopback_tx] == [0; 2] {
+        return None;
+    }
+    let received = process_bytes(bytes.loopback_rx)?;
+    let sent = process_bytes(bytes.loopback_tx)?;
+    Some(format!("{received} in, {sent} out"))
+}
+
 /// What a process received and what it sent, none where the counts pass what a sum holds.
 fn process_network(bytes: &NetworkBytes) -> [Option<String>; 2] {
     let received = [bytes.loopback_rx, bytes.other_rx, bytes.unknown_rx];
@@ -585,28 +677,11 @@ impl HeldSample {
             .debug_selector(move || format!("process-memory:{resident}:{footprint}"))
     }
 
-    fn network_view(&self) -> Div {
-        let network = self.network.as_ref();
-        let [received, sent] = network
-            .map_or([None, None], process_network)
-            .map(|bytes| bytes.unwrap_or_else(|| "–".into()));
-        let partial = network.is_some_and(|bytes| bytes.partial);
-        let partial = partial
-            .then(|| note(NETWORK_PARTIAL).debug_selector(|| "process-network-partial".into()));
-        facts()
-            .child(fact_explained("Network in", received.clone()))
-            .child(fact_explained("Network out", sent.clone()))
-            .debug_selector(move || format!("process-network:{received}:{sent}"))
-            .children(partial)
-    }
-
     fn view(&self, cx: &mut Context<LiveDashboard>) -> Div {
         // Only a trial recording tells one connection from another.
         let connections = self.transfer.as_ref();
         let connections = connections.filter(|transfer| !transfer.report.flows.is_empty());
-        let section = facts()
-            .child(self.network_view())
-            .children(connections.map(|transfer| transfer.view(cx)));
+        let section = facts().children(connections.map(|transfer| transfer.view(cx)));
         #[cfg(feature = "process-history")]
         let section = section.children(self.descriptors.as_ref().map(|page| page.view(cx)));
         section
@@ -853,7 +928,8 @@ fn process_summary(detail: &Detail, mac: &CardMac) -> Div {
             .child(cpu)
             .child(on_fastest)
             .child(held.memory_view())
-            .children(process_summary_used(detail));
+            .children(process_summary_used(detail))
+            .children(Traffic::of(detail).map(Traffic::view));
     }
 
     let seen = process_summary_seen(detail);
@@ -871,10 +947,11 @@ fn process_summary(detail: &Detail, mac: &CardMac) -> Div {
                 .debug_selector(move || format!("process-memory-highest:{memory}"))
         }))
         .children(process_summary_used(detail))
+        .children(Traffic::of(detail).map(Traffic::view))
         .children(process_summary_missing(detail))
 }
 
-/// The lines for the power the process drew and the bytes it moved.
+/// The lines for the power the process drew and the bytes it moved to and from disk.
 fn process_summary_used(detail: &Detail) -> [Div; 3] {
     let [read, written] = process_summary_disk(detail);
     let power = process_summary_power(detail);
@@ -1012,10 +1089,19 @@ fn fact(label: impl Into<gpui::SharedString>, reading: String) -> Div {
 }
 
 /// The same with a card that says what the reading is, once the pointer rests on it.
-fn fact_explained(label: &'static str, reading: String) -> impl IntoElement {
+fn fact_explained(label: &'static str, reading: String) -> gpui::Stateful<Div> {
+    fact_said(label, reading, words(label))
+}
+
+/// The same where what the reading is depends on more than its name.
+fn fact_said(
+    label: &'static str,
+    reading: String,
+    says: Option<&'static str>,
+) -> gpui::Stateful<Div> {
     fact(label, reading)
         .id(label)
-        .explained_in(label.into(), words(label))
+        .explained_in(label.into(), says)
 }
 
 /// `ns` as a person says it, to three figures.

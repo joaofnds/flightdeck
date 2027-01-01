@@ -221,24 +221,6 @@ fn grown(reads: &[LineStretch], range: &Range<u64>) -> Vec<LineStretch> {
     grown
 }
 
-/// Two lines read at the same seconds, added up. A second only one was read in counts for neither.
-pub(crate) fn summed(left: &[LineStretch], right: &[LineStretch]) -> Vec<LineStretch> {
-    let mut others = right.iter().peekable();
-    let summed = left.iter().filter_map(|read| {
-        while others
-            .next_if(|other| other.seconds.start < read.seconds.start)
-            .is_some()
-        {}
-        let other = others.next_if(|other| other.seconds == read.seconds)?;
-        Some(LineStretch {
-            seconds: read.seconds.clone(),
-            recorded: read.recorded.min(other.recorded),
-            value: read.value + other.value,
-        })
-    });
-    summed.collect()
-}
-
 /// Those of `reads` that reach into `seconds`.
 pub(crate) fn within<'a>(reads: &'a [LineStretch], seconds: &Range<u64>) -> &'a [LineStretch] {
     &reads[places(reads, seconds)]

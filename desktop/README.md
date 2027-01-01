@@ -224,13 +224,17 @@ missing reading. Both are a dash if the selection has no sample or more than
 one at that tick, and if macOS gave its memory only after it had exited.
 Without a hold, `memory` is null.
 
-The held card also includes `process.detail.network`, null without a hold and where macOS gave
-[no count](../docs/recording-research.md#c5-process-network-bytes) in the interval that ends at that
-tick, which the card shows as dashes. `received` and `sent` give what the card says, with how much
-of it stayed within the Mac, and a process whose connections rested reads `0 KB`. `bytes` gives the
-exact counts, received and then sent, on `loopback`, on `other` interfaces and where macOS named
-none under `unknown`. `partial` says that some of the reported sockets lack comparable readings,
-which the card says in a line of its own.
+`process.detail.network` is what the card says of the process's network, null over a stretch of
+seconds in which nobody read it. `received` and `sent` give the card's words, with since when they
+count where the process ran before Flightdeck recorded its network, and a dash where a held second
+has none. They come from `external`, the exact bytes received and then sent over connections that
+leave the Mac in [every process's reports](../docs/recording-format.md#external-traffic). A held
+second also has `sockets`, what macOS counted at
+[the connections it lists](../docs/recording-research.md#c5-process-network-bytes), on `loopback`, on
+`other` interfaces and where macOS named none under `unknown`, each received and then sent. `within`
+says what of those stayed within the Mac. In a second of a recording that holds no `external`, the
+card adds up the `sockets` instead, `counted` says which of the two the words count, and `partial`
+that some of those connections lack comparable readings.
 
 For a single process sample, `process.detail.transfer` reports disk writes,
 the number of matched connections and measured bytes left unattributed in
@@ -1196,7 +1200,8 @@ their limits.
 An App macOS gives only coalition totals for, such as `WindowServer`, has CPU, disk
 and power from those totals, and its memory as `top` listed it at most about a minute before. It
 has no memory in a recording made by 0.8.20 or before. The table shows a dash where nothing was
-read and a zero where zero was. The recording has no network or GPU readings by App.
+read and a zero where zero was. The recording has no GPU readings by App, and no network ones from
+before 0.8.34, which the table, the Network graph and the pages say.
 
 The macOS text backend is enabled and checked
 at startup; the earlier blank-text builds are unsuitable performance baselines.

@@ -26,6 +26,8 @@ use crate::menu_bar_showing::Level;
 
 /// The processor's graph by App, as the window has it.
 pub(crate) const PROCESSOR_BY_APP: &str = "board-cpu";
+/// The network's graph of one color, which draws what came in and what went out as their sum.
+const NETWORK_ALONE: &str = "menu-bar-network";
 /// The least time between two draws of graphs that the recorder tells all of.
 const TOLD_EVERY_SECONDS_MIN: u64 = 5;
 /// The least time between two reads of the files, which cost a closed app most of what it may take.
@@ -151,8 +153,9 @@ fn graph_of(choice: &ReadingChoice) -> &'static str {
         Reading::Disk if by_app => "board-disk",
         Reading::Disk if split => "menu-bar-disk-ways",
         Reading::Disk => "menu-bar-disk",
+        Reading::Network if by_app => "board-network",
         Reading::Network if split => "menu-bar-network-ways",
-        Reading::Network => "menu-bar-network",
+        Reading::Network => NETWORK_ALONE,
         Reading::Battery => "menu-bar-battery",
     }
 }
@@ -257,7 +260,7 @@ fn fit(reading: Reading, panel: &mut Panel) -> bool {
         Reading::Processor | Reading::Graphics | Reading::Battery => {
             each_part(panel, |part| part.board.limits = vec![EVERY_PERCENT]);
         }
-        Reading::Network if !panel.board.mirrored => add_lines_up(panel),
+        Reading::Network if panel.id == NETWORK_ALONE => add_lines_up(panel),
         _ => {}
     }
     each_part(panel, lower_whole);

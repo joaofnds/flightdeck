@@ -12,12 +12,24 @@ fn columns(table: f32, sorted: Column) -> Vec<Column> {
 
 #[test]
 fn a_table_with_room_shows_every_reading() {
-    // Goal: the first window shows all the table has.
-    // Method: lay out the table as wide as that window gives it.
-    let columns = columns(535.0, Column::Processor);
+    // Goal: the first window shows what each App used of every part, and a wider one all the table
+    // has. Method: lay out the table as wide as that window gives it, and with room for one more
+    // reading.
+    let first = columns(535.0, Column::Processor);
+    let wider = columns(568.0, Column::Processor);
 
-    assert_eq!(columns.last(), Some(&Column::Processes));
-    assert_eq!(columns.len(), 5);
+    assert_eq!(
+        first,
+        [
+            Column::Processor,
+            Column::Memory,
+            Column::Disk,
+            Column::Network,
+            Column::Power
+        ]
+    );
+    assert_eq!(wider[..5], first);
+    assert_eq!(wider[5..], [Column::Processes]);
 }
 
 #[test]

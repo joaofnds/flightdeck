@@ -11,7 +11,7 @@ use crate::live_happened::{part_reading, usual_and_most};
 use crate::live_projection::AppKeyed;
 use crate::live_stretches::{
     DISK_BUSY, FANS_SPUN_UP, HALF_BUSY, NETWORK_BUSY, PRESSED, Rule, highest, mean, rises,
-    stretches, summed,
+    stretches,
 };
 use crate::live_week::{Did, Week};
 
@@ -177,8 +177,8 @@ pub(crate) struct Repeats {
     pub(crate) recorded: Vec<Range<u64>>,
     /// Every kind, in the order of `Kind::ALL`, those that never happened without a time.
     pub(crate) kinds: Vec<KindTimes>,
-    /// Those that used the processor, then those that kept the disk busy, that which did most of
-    /// each first.
+    /// Those that used the processor, then those that kept the disk busy and the network, that
+    /// which did most of each first.
     pub(crate) apps: Vec<AppTimes>,
 }
 
@@ -213,7 +213,7 @@ impl Found {
             times: times(week, kind),
         });
         let mut apps = Vec::new();
-        for did in [Did::Processor, Did::Disk] {
+        for did in [Did::Processor, Did::Disk, Did::Network] {
             apps_found(week, did, &mut apps);
         }
         Self {
@@ -241,6 +241,7 @@ impl Found {
         for (did, most) in [
             (Did::Processor, APPS_WORKED_MAX),
             (Did::Disk, APPS_MOVED_MAX),
+            (Did::Network, APPS_MOVED_MAX),
         ] {
             let own = self.apps.iter().filter(|own| own.did == did);
             let own = own.map(|own| {
@@ -272,6 +273,7 @@ fn apps_found(week: &Week, did: Did, found: &mut Vec<AppFound>) {
     let (rule, format) = match did {
         Did::Processor => (APP_WORKED, Format::Percent),
         Did::Disk => (APP_MOVED, Format::Rate),
+        Did::Network => (NETWORK_BUSY, Format::Rate),
         Did::Memory => unreachable!("memory an App holds does not come and go"),
     };
     week.each_app(did, rule.on, |app, reads| {
@@ -310,9 +312,8 @@ fn times(week: &Week, kind: Kind) -> Vec<Time> {
         Kind::Graphics => (week.line(|hour| &hour.graphics), HALF_BUSY, None),
         Kind::Disk => (week.line(|hour| &hour.disk), DISK_BUSY, Some(Did::Disk)),
         Kind::Network => {
-            let received = week.line(|hour| &hour.received);
-            let sent = week.line(|hour| &hour.sent);
-            (summed(&received, &sent), NETWORK_BUSY, None)
+            let reads = week.line(|hour| &hour.network);
+            (reads, NETWORK_BUSY, Some(Did::Network))
         }
         Kind::Fans => {
             let reads = week.line(|hour| &hour.fans);
@@ -359,7 +360,7 @@ fn said(kind: Kind, reads: &[LineStretch], seconds: &Range<u64>) -> String {
 fn led(kind: Kind, own: f32, (reads, seconds): (&[LineStretch], &Range<u64>)) -> Option<String> {
     let format = match kind {
         Kind::Processor => Format::Percent,
-        Kind::Disk => Format::Rate,
+        Kind::Disk | Kind::Network => Format::Rate,
         _ => return None,
     };
     let whole = mean(reads, seconds)?;
@@ -369,7 +370,7 @@ fn led(kind: Kind, own: f32, (reads, seconds): (&[LineStretch], &Range<u64>)) ->
         let whole = format.reading(Some(whole));
         format!("{own} on average, with the processor at {whole}")
     } else {
-        format!("{own} of the disk's {}", said[0])
+        format!("{own} of the {}'s {}", kind.word(), said[0])
     };
     Some(said.join(", "))
 }
@@ -420,7 +421,7 @@ fn memory_times(week: &Week) -> Vec<Time> {
 fn ahead(did: Did, most: Vec<(AppKeyed, f32)>) -> Vec<Ahead> {
     let format = match did {
         Did::Processor => Format::Percent,
-        Did::Disk => Format::Rate,
+        Did::Disk | Did::Network => Format::Rate,
         Did::Memory => Format::Gigabytes,
     };
     let ahead = most.into_iter().take(AHEAD_MAX);

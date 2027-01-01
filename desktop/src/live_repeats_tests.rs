@@ -94,6 +94,36 @@ fn a_reading_of_the_whole_mac_beside_an_app_says_how_much_of_it_was_the_app_s() 
 }
 
 #[test]
+fn a_busy_network_names_the_app_that_moved_most_once_apps_were_recorded() {
+    // Goal: downloads that come back say whose they were, those from before Flightdeck recorded it
+    // name nobody, and the App that came back three times is listed. Method: a network busy four
+    // times, the last three with an App that moved half of it.
+    let mut made = rested(0..DAY);
+    for start in [100, 300, 500, 700] {
+        made.whole(|hour| &mut hour.network, start..start + 5, 10.0);
+        if start > 100 {
+            made.app(Did::Network, "Backup", start..start + 5, 5.0);
+        }
+    }
+
+    let repeats = Found::of(&made.week()).within(minutes(0..DAY));
+
+    let network = of(&repeats, Kind::Network);
+    let listed = network.times.iter();
+    let listed: Vec<_> = listed
+        .map(|time| (time.leader().cloned(), time.said_beside_leader()))
+        .collect();
+    let led = "5.0 MB/s of the network's 10 MB/s on average";
+    assert_eq!(listed[0], (None, "10 MB/s on average"));
+    assert_eq!(listed[1..], [(); 3].map(|()| (Some(app("Backup")), led)));
+    let apps = repeats.apps.iter();
+    let apps: Vec<_> = apps
+        .map(|own| (own.app.clone(), own.did, own.times.len()))
+        .collect();
+    assert_eq!(apps, [(app("Backup"), Did::Network, 3)]);
+}
+
+#[test]
 fn memory_that_grew_by_less_than_an_app_s_is_not_given_as_that_app_s() {
     // Goal: an App whose memory grew while others gave theirs back is not said to have grown by
     // what was left of it.

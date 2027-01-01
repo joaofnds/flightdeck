@@ -462,12 +462,13 @@ pub(crate) enum Column {
     Processor,
     Memory,
     Disk,
+    Network,
     Power,
     Processes,
     Pid,
 }
 
-pub(crate) const COLUMNS_MEASURED_MAX: usize = 5;
+pub(crate) const COLUMNS_MEASURED_MAX: usize = 6;
 const GIBIBYTE: f64 = 1_073_741_824.0;
 const MEGABYTE: f64 = 1e6;
 
@@ -483,6 +484,7 @@ impl Column {
             Self::Processor,
             Self::Memory,
             Self::Disk,
+            Self::Network,
             Self::Power,
             of_its_own,
         ]
@@ -494,6 +496,7 @@ impl Column {
             Self::Processor => "CPU",
             Self::Memory => "Memory",
             Self::Disk => "Disk/s",
+            Self::Network => "Network/s",
             Self::Power => "Power",
             Self::Processes => "Processes",
             Self::Pid => "PID",
@@ -507,6 +510,7 @@ impl Column {
             Self::Processor => app.processor_percent,
             Self::Memory => app.memory_bytes,
             Self::Disk => app.disk_bytes,
+            Self::Network => app.network_bytes,
             Self::Power => app.watts,
             Self::Processes => app.processes,
             Self::Pid => app.pid.map(f64::from),
@@ -517,7 +521,7 @@ impl Column {
     pub(crate) fn graphed(self, app: &BoardApp) -> Option<f64> {
         let unit = match self {
             Self::Memory => GIBIBYTE,
-            Self::Disk => MEGABYTE,
+            Self::Disk | Self::Network => MEGABYTE,
             _ => 1.0,
         };
         self.value(app).map(|value| value / unit)
@@ -551,7 +555,7 @@ impl Column {
             Self::Name => unreachable!("a name has no reading"),
             Self::Processor => Format::Percent.reading(Some(small)),
             Self::Memory => binary_bytes(value),
-            Self::Disk => decimal_bytes(small / 1e6),
+            Self::Disk | Self::Network => decimal_bytes(small / 1e6),
             Self::Power => format!("{} W", two_digits(small)),
             Self::Processes if value < 0.95 => "<1".into(),
             Self::Processes => whole(small),

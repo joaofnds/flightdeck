@@ -388,11 +388,28 @@ fn a_key_counts_an_app_among_the_others_before_it_cuts_two_names_alike() {
     let leaders = named.map(|name| ((KeyKind::Executable, name.as_bytes().into()), 2));
     let alike = text_width("WebKit.WebContent", 12.0);
 
-    let (shown, name_max) = repeats_key_fit(&leaders, 800.0);
+    let (shown, name_max) = repeats_key_fit(&leaders, 0, 800.0);
 
     assert_eq!(shown, 5);
     assert!(name_max >= alike);
-    assert_eq!(repeats_key_fit(&leaders, 1_100.0).0, 7);
+    assert_eq!(repeats_key_fit(&leaders, 0, 1_100.0).0, 7);
+}
+
+#[test]
+fn a_key_keeps_room_for_the_times_without_an_app() {
+    // Goal: the count of the times without an App is never cut at the end of the row. Method: fit
+    // seven Apps beside 120 such times in rows of many widths, and in rows without one that are
+    // narrower by what that count takes.
+    let leaders = ["node", "OrbStack", "Xcode", "cat", "Claude", "bun", "rustc"]
+        .map(|name| ((KeyKind::Executable, name.as_bytes().into()), 2));
+    let said = text_width("not recorded 120", 12.0);
+    let fitted = |unknown, room| repeats_key_fit(&leaders, unknown, room).0;
+
+    for room in (300_u16..1_200).step_by(10).map(f32::from) {
+        assert!(fitted(120, room) <= fitted(0, room - said));
+    }
+    assert_eq!(fitted(0, 620.0), 7);
+    assert!(fitted(120, 620.0) < 7);
 }
 
 #[test]

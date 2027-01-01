@@ -221,9 +221,10 @@ fn a_scroll_draws_no_chart_again(cx: &mut TestAppContext) {
     // Goal: a scroll starts and ends without a stall, since the window and the layers show one
     // drawing of each chart. A page that drew its charts again for each of the two stopped for four
     // of the screen's refreshes as a scroll began. Method: let the layers show Everything, scroll
-    // by less than the next chart is away, and count the drawings once the layers show it again.
+    // its last charts within reach, scroll again, and count the drawings once the layers show it.
     let (mut harness, _) = layered(cx);
     let driver = &mut harness.driver;
+    driver.scroll_by(px(20.0));
     let (drawn, held) = (driver.drawings(), driver.plots_held());
     assert!(driver.layers_draw());
 

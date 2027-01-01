@@ -56,6 +56,7 @@ mod live_settings_retention;
 mod live_settings_space;
 mod live_simple;
 mod live_source_mode;
+mod live_split_recorded;
 mod live_started;
 mod live_still;
 mod live_stretches;

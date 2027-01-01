@@ -5,7 +5,7 @@ use serde_json::Value;
 use super::{WORDS, sensor_words, words};
 
 /// Every name a single reading of the shipped dashboards or of This Mac has, and those the card of
-/// a process explains.
+/// a process explains by their name.
 fn names() -> BTreeSet<String> {
     let dashboards: Value = serde_json::from_str(include_str!("live_board.json")).unwrap();
     let graphs = dashboards["graphs"].as_array().unwrap().iter();
@@ -13,13 +13,7 @@ fn names() -> BTreeSet<String> {
     let named = graphs.filter_map(|fact| fact["name"].as_str().map(str::to_owned));
     let of_mac = crate::live_this_mac::facts(&Value::Null);
     let of_mac = of_mac.into_iter().map(|(name, _)| name.to_owned());
-    let of_process = [
-        "Memory footprint",
-        "Resident memory",
-        "Network in",
-        "Network out",
-    ];
-    let of_process = of_process.map(str::to_owned);
+    let of_process = ["Memory footprint", "Resident memory"].map(str::to_owned);
     named.chain(of_mac).chain(of_process).collect()
 }
 

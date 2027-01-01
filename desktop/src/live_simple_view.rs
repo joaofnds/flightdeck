@@ -28,6 +28,7 @@ use crate::live_purpose::purpose;
 use crate::live_simple::{
     self, Fans, Heard, Part, Readings, SIMPLE_ROUTE, Spoken, When, format_of,
 };
+use crate::live_split_recorded::SplitRecorded;
 
 #[path = "live_simple_flow_view.rs"]
 pub(crate) mod flow_view;
@@ -112,13 +113,13 @@ impl LiveDashboard {
     }
 
     /// The charts whose readings the page gives apart from drawing them: the fans the Simple page
-    /// speaks of beside the temperature, or what Where it went splits and What happened looks
-    /// through. The Simple page reads the fans whichever part is picked, so its words about the
-    /// temperature are whole in the frame that picks it.
+    /// speaks of beside the temperature and each way of the network, or what Where it went splits
+    /// and What happened looks through. The Simple page reads them whichever part is picked, so its
+    /// words about a part are whole in the frame that picks it.
     pub(crate) fn board_charts_behind(&self) -> BTreeSet<String> {
         let mut behind = BTreeSet::new();
         if self.simple_shown() {
-            behind.insert(id::FANS);
+            behind.extend([id::FANS, id::NETWORK_DIRECTIONS]);
         } else {
             behind.extend(self.flow_part().map(Part::chart));
             behind.extend(self.happened_charts());
@@ -249,17 +250,8 @@ impl LiveDashboard {
                 },
             );
         }
-        let value = match part {
-            // What came in and what went out, which the chart draws apart.
-            Part::Network => (0..panel.lines.len())
-                .map(|line| self.board_value(panel, line, index).map(f32::abs))
-                .try_fold(0.0, |sum, value| Some(sum + value?)),
-            _ => panel
-                .lines
-                .len()
-                .checked_sub(1)
-                .and_then(|last| self.board_value(panel, last, index)),
-        };
+        let last = panel.lines.len().checked_sub(1);
+        let value = last.and_then(|last| self.board_value(panel, last, index));
         value.map_or_else(|| "–".into(), |value| format.reading(Some(value)))
     }
 
@@ -419,6 +411,8 @@ impl LiveDashboard {
             program,
             purpose: leader.as_ref().and_then(purpose),
             started,
+            split: simple_split((part, panel), &lines, when.second),
+            ways: self.simple_ways(part, &when),
             lines,
             when,
             all,
@@ -426,6 +420,13 @@ impl LiveDashboard {
             fans,
             busy,
         })
+    }
+
+    /// What the whole Mac received and what it sent, where `part` is the network.
+    fn simple_ways(&self, part: Part, when: &When) -> Option<[Heard; 2]> {
+        let panel = self.board_panel(id::NETWORK_DIRECTIONS)?;
+        let ways = (part == Part::Network).then(|| self.simple_heard(panel, when))?;
+        ways.try_into().ok()
     }
 
     fn simple_fans(&self, when: &When) -> Option<Fans> {
@@ -594,6 +595,26 @@ impl LiveDashboard {
             "lines": lines,
             "parts": parts,
         })
+    }
+}
+
+/// How much of the time the page speaks of has the Apps of `part`, whose chart draws `panel`. At
+/// one `second` its `lines` say whether any was read.
+fn simple_split((part, panel): (Part, &Panel), lines: &[Heard], second: bool) -> SplitRecorded {
+    if part.column().is_none() || panel.board.alone {
+        return SplitRecorded::Whole;
+    }
+    let [layers @ .., whole] = lines else {
+        return SplitRecorded::Whole;
+    };
+    if !second {
+        return SplitRecorded::of(panel);
+    }
+    let read = layers.iter().any(|layer| layer.value.is_some());
+    if whole.value.is_some() && !read {
+        SplitRecorded::Nothing
+    } else {
+        SplitRecorded::Whole
     }
 }
 

@@ -467,8 +467,8 @@ fn held_network_peak(cx: &mut TestAppContext, label: &str, first: u64) -> Option
 
     pick_highest(
         &mut context,
-        "board-title:board-network",
-        "chart-maximum:board-network:In",
+        "board-title:board-network-directions",
+        "chart-maximum:board-network-directions:In",
     );
 
     let held = page.read_with(&context, |page, _| page.pinned_second());

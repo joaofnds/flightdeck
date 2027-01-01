@@ -250,7 +250,7 @@ impl Widths {
             Column::Processor => 44.0,
             Column::Memory | Column::Disk => 60.0,
             Column::Power => 64.0,
-            Column::Processes | Column::Pid => 66.0,
+            Column::Network | Column::Processes | Column::Pid => 66.0,
         };
         px(width + self.extra)
     }

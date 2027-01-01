@@ -43,7 +43,7 @@ fn every_graph_flightdeck_ships_draws() {
             graph.drawing
         );
     }
-    assert_eq!(shipped().graphs.len(), 49);
+    assert_eq!(shipped().graphs.len(), 50);
 }
 
 #[test]
@@ -52,8 +52,8 @@ fn the_graphs_flightdeck_places_and_three_modules_more_fill_its_dashboard() {
     // Method: count its modules, three of which draw no graph.
     let shipped = shipped();
 
-    assert_eq!(shipped.placed().len(), 17);
-    assert_eq!(shipped.modules.len(), 20);
+    assert_eq!(shipped.placed().len(), 19);
+    assert_eq!(shipped.modules.len(), 22);
 }
 
 #[test]

@@ -75,6 +75,7 @@ impl Made {
             let apps = match did {
                 Did::Processor => &mut hour.processor_apps,
                 Did::Disk => &mut hour.disk_apps,
+                Did::Network => &mut hour.network_apps,
                 Did::Memory => &mut hour.memory_apps,
             };
             let index = apps.iter().position(|other| other.app == *key);

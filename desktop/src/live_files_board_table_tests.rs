@@ -13,6 +13,7 @@ fn process(pid: i32, memory_bytes: f64) -> BoardApp {
         processor_percent: Some(0.1),
         memory_bytes: Some(memory_bytes),
         disk_bytes: None,
+        network_bytes: None,
         watts: None,
         processes: None,
         pid: Some(pid),

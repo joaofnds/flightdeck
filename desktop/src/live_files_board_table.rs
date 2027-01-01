@@ -18,7 +18,14 @@ mod starters;
 pub use starters::{BoardStarter, BoardStarters};
 
 /// The measures the table of Apps lists, in the order of its columns.
-pub const TABLE_MEASURES: [&str; 4] = ["cpu_ns", "footprint_bytes", "disk_bytes", "energy_nj"];
+pub const TABLE_MEASURES: [&str; 5] = [
+    "cpu_ns",
+    "footprint_bytes",
+    "disk_bytes",
+    NETWORK_MEASURE,
+    "energy_nj",
+];
+const NETWORK_MEASURE: &str = "network_bytes";
 
 /// The measure that counts the processes of an App, since every process is a member under it and no
 /// coalition is, whose processes macOS gives no count of.
@@ -159,6 +166,9 @@ pub struct BoardApp {
     pub processor_percent: Option<f64>,
     pub memory_bytes: Option<f64>,
     pub disk_bytes: Option<f64>,
+    /// What it received and sent, where the recording holds less than all of the time the table is
+    /// of by App, as the least it can have been.
+    pub network_bytes: Option<f64>,
     pub watts: Option<f64>,
     pub processes: Option<f64>,
     /// The PID of a process, none for any other owner.
@@ -175,6 +185,7 @@ impl BoardApp {
             processor_percent: None,
             memory_bytes: None,
             disk_bytes: None,
+            network_bytes: None,
             watts: None,
             processes: None,
             pid: None,
@@ -188,6 +199,7 @@ impl BoardApp {
             add(&mut together.processor_percent, owner.processor_percent);
             add(&mut together.memory_bytes, owner.memory_bytes);
             add(&mut together.disk_bytes, owner.disk_bytes);
+            add(&mut together.network_bytes, owner.network_bytes);
             add(&mut together.watts, owner.watts);
             add(&mut together.processes, owner.processes);
         }
@@ -200,6 +212,7 @@ impl BoardApp {
             self.processor_percent,
             self.memory_bytes,
             self.disk_bytes,
+            self.network_bytes,
             self.watts,
         ]
     }
@@ -524,6 +537,7 @@ fn table_owners(
                 processor_percent: None,
                 memory_bytes: None,
                 disk_bytes: None,
+                network_bytes: None,
                 watts: None,
                 processes: None,
                 pid: owner.process().map(|process| process.pid),
@@ -540,6 +554,7 @@ fn table_owners(
                     app.processes = seconds.and_then(|seconds| processes(&reading, seconds));
                 }
                 "disk_bytes" => app.disk_bytes = reading.value,
+                NETWORK_MEASURE => app.network_bytes = network(&reading, ranked.elapsed_ns()),
                 _ => app.watts = reading.value.map(|value| value / 1e9),
             }
         }
@@ -552,6 +567,15 @@ fn table_owners(
 /// nothing of what it held while it ran.
 fn memory(reading: &OwnerReading, seconds: f64) -> Option<f64> {
     reading.value.filter(|highest| *highest > 0.0)?;
+    Some(reading.sum.to_f64()? / seconds)
+}
+
+/// What the App received and sent a second over the whole `elapsed_ns`, none where nobody read any
+/// of it. Minutes Flightdeck 0.8.33 and before recorded say nothing of it. A mean over the others
+/// alone would stand beside the whole Mac's over all of them, and could pass it.
+fn network(reading: &OwnerReading, elapsed_ns: u64) -> Option<f64> {
+    reading.value?;
+    let seconds = elapsed_ns.to_f64().filter(|elapsed| *elapsed > 0.0)? / 1e9;
     Some(reading.sum.to_f64()? / seconds)
 }
 

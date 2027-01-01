@@ -29,6 +29,7 @@ use crate::live_purpose::view::Explained;
 use crate::live_repeats::{AppTimes, Kind, KindTimes, Repeats, Time, seconds_in};
 use crate::live_request::app_key_bytes_hex;
 use crate::live_simple::capitalized;
+use crate::live_simple::flow::NOT_RECORDED;
 use crate::live_week::Did;
 use crate::live_words::{IN_ALL, IN_ALL_PRESSURE};
 
@@ -64,6 +65,9 @@ const SWATCH_ROOM: f32 = 15.0;
 const KEY_NAME_WIDTH_MIN: f32 = 124.0;
 const CHIP_PADDING: f32 = 4.0;
 const CHIP_GAP: f32 = 8.0;
+/// What a key counts after the Apps it names, those it has no room for and the times without one.
+const OTHERS: &str = "others";
+const UNKNOWN: &str = "not recorded";
 const CARD_WIDTH: f32 = 288.0;
 const CARD_GAP: f32 = 12.0;
 /// The times listed under an open row. More than these are found by their bars.
@@ -348,15 +352,21 @@ impl LiveDashboard {
                 .h(px(LINE))
                 .line_height(px(LINE))
                 .text_color(rgb(ink::LABEL))
-                .child("Flightdeck doesn't record which app it was for yet");
+                .child(repeats_key_none(own.kind));
         }
-        let (shown, name_max) = repeats_key_fit(&leaders, room);
+        let known: usize = leaders.iter().map(|(_, count)| count).sum();
+        let unknown = own.times.len() - known;
+        let (shown, name_max) = repeats_key_fit(&leaders, unknown, room);
         let others: usize = leaders[shown..].iter().map(|(_, count)| count).sum();
-        let others = (others > 0).then(|| {
+        let counts = [(OTHERS, others), (UNKNOWN, unknown)].into_iter();
+        let counts = counts.filter(|(_, count)| *count > 0).map(|(name, count)| {
+            let said = format!("{name} {count}");
+            let selector = format!("repeats-key:{}:{said}", own.kind.word());
             div()
+                .debug_selector(move || selector)
                 .line_height(px(LINE))
                 .text_color(rgb(ink::LABEL))
-                .child(format!("others {others}"))
+                .child(said)
         });
         let chips = leaders[..shown]
             .iter()
@@ -370,7 +380,7 @@ impl LiveDashboard {
             .whitespace_nowrap()
             .overflow_hidden()
             .children(chips)
-            .children(others)
+            .children(counts)
     }
 
     /// An App of the key, a press on which makes its times stand out.
@@ -437,10 +447,11 @@ impl LiveDashboard {
                 .text_color(rgb(ink::LABEL))
                 .child(format!("and {left} before them"))
         });
+        let named = own.times.iter().any(|time| time.leader().is_some());
         let shown = listed.into_iter().take(TIMES_MAX).enumerate();
         let rows = shown.map(|(place, time)| {
             let id = format!("repeats-time:{}:{place}", own.kind.word());
-            self.repeats_time(id, time, last, cx)
+            self.repeats_time(id, (time, named), last, cx)
         });
         div()
             .mt(px(4.0))
@@ -451,11 +462,12 @@ impl LiveDashboard {
             .children(left)
     }
 
-    /// One time of the list. It names its day where that is not the day of `last`.
+    /// One time of a list that names an App beside some of its times where `named`. It names its
+    /// day where that is not the day of `last`.
     fn repeats_time(
         &self,
         id: String,
-        time: &Time,
+        (time, named): (&Time, bool),
         last: u64,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -468,15 +480,21 @@ impl LiveDashboard {
             leader.as_deref().unwrap_or(APP_NOT_RECORDED),
             time.said_beside_leader()
         );
-        let who = leader.map(|leader| {
-            let text = div().min_w_0().name_cut().text_color(rgb(ink::VALUE));
+        let color = if leader.is_some() {
+            ink::VALUE
+        } else {
+            ink::LABEL
+        };
+        let who = leader.or_else(|| named.then(|| NOT_RECORDED.to_owned()));
+        let who = who.map(|who| {
+            let text = div().min_w_0().name_cut().text_color(rgb(color));
             fixed(WHO_WIDTH)
                 .pr(px(10.0))
                 .flex()
                 .items_center()
                 .gap(px(6.0))
                 .child(swatch_area(self.repeats_app_color(time.leader())))
-                .child(text.child(leader))
+                .child(text.child(who))
         });
         let said = div().flex_1().min_w_0().truncate();
         let text = time.said_beside_leader().to_owned();
@@ -875,8 +893,28 @@ fn repeats_report_time(time: &Time, repeats: &Repeats) -> serde_json::Value {
     })
 }
 
-/// How many Apps a key as wide as `room` names, and how wide a name may be.
-pub(crate) fn repeats_key_fit(leaders: &[(AppKeyed, usize)], room: f32) -> (usize, f32) {
+/// What the key of `kind` says where it names no App. The Apps of some kinds were recorded from a
+/// later Flightdeck on.
+const fn repeats_key_none(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Graphics => "Flightdeck doesn't record which app it was for yet",
+        _ => "Flightdeck didn't record which app it was for then",
+    }
+}
+
+/// How many Apps a key as wide as `room` names, and how wide a name may be. It also says how many
+/// times have no App, where `unknown` is not zero.
+pub(crate) fn repeats_key_fit(
+    leaders: &[(AppKeyed, usize)],
+    unknown: usize,
+    room: f32,
+) -> (usize, f32) {
+    let counted = |name: &str, count| text_width(&format!("{name} {count}"), TEXT_SIZE) + CHIP_GAP;
+    let room = if unknown == 0 {
+        room
+    } else {
+        room - counted(UNKNOWN, unknown)
+    };
     let name_widths = leaders.iter().map(|((kind, key), _)| {
         let name = app_name(*kind, key);
         text_width(&name, TEXT_SIZE)
@@ -892,8 +930,9 @@ pub(crate) fn repeats_key_fit(leaders: &[(AppKeyed, usize)], room: f32) -> (usiz
         return all;
     }
 
-    let others = text_width("others 000", TEXT_SIZE) + CHIP_GAP;
-    names_fit(&name_widths, &beside, room - others, KEY_NAME_WIDTH_MIN)
+    let times: usize = leaders.iter().map(|(_, count)| count).sum();
+    let room = room - counted(OTHERS, times);
+    names_fit(&name_widths, &beside, room, KEY_NAME_WIDTH_MIN)
 }
 
 /// What the pointer is on in a lane.
@@ -1025,6 +1064,7 @@ fn repeats_apps_title(did: Did) -> &'static str {
     match did {
         Did::Processor => "Used over 5% of the processor",
         Did::Disk => "Moved over 50 MB/s to or from the disk",
+        Did::Network => "Received and sent over 3 MB/s",
         Did::Memory => unreachable!("no App is listed by its memory"),
     }
 }

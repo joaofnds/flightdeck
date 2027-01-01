@@ -62,14 +62,17 @@ throughput, power, temperatures, fan speeds and battery status. Gaps in the
 charts mean readings were missing.
 
 The recording includes app and process names, app paths, process IDs, starts
-and exits, and readings such as CPU, memory and disk activity. Flightdeck can
-miss short-lived processes. The **Network** and **Graphics** graphs show the Mac as a whole.
+and exits, and readings such as CPU, memory, disk and network activity. Flightdeck can
+miss short-lived processes. The **Graphics** graph shows the Mac as a whole, and so does the
+**Network** graph for the time recorded by version 0.8.33 or earlier, which did not record which
+app the network was for.
 
 To check one process, click a second in **Apps**, choose **Processes** in the table, then
 **Search every process by name or PID** under it. Rest the pointer on a process and open
-**Details**. **Network in** and **Network out** are what macOS counted at its connections in that
-second. Some web traffic can be missing. A dash means that macOS gave no count, and **0 KB** that
-the connections were idle. These counts include no addresses, ports or packet contents.
+**Details**. **Network in** and **Network out** are what the process moved over connections that
+leave the Mac, and **Within this Mac** is what stayed on it. A dash means that macOS gave no count,
+and **0 KB** that the process moved nothing. These counts include no addresses, ports or packet
+contents.
 
 Flightdeck can also remember which files and connections each process had open. Turn on **Files
 and local sockets** or **Internet sockets** under **Settings → Recording**. Both are off until you

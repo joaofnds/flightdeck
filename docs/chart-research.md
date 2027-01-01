@@ -787,6 +787,11 @@ things follow, the last two by inference:
    - The parts of one whole of the Mac, such as what memory holds, stack as the approved prototype
      drew them. As lines, locked and compressed memory lay almost on each other, a look the owner
      had rejected. The third layer alone is yellow, so that it shows between two blues.
+   - The network is such a stack too, of what each App received and sent together, since the page
+     answers who used it first. It was one line of what came in above the axis and one of what went out
+     below, which Network in and out still draws beside it. The time before 0.8.34 recorded no App's
+     network and draws the top line over one layer that says so, since an empty stack would read as an
+     idle network.
    - A chart by App is a stack of opaque layers with the whole Mac's reading as its top line. What
      no App accounts for is a layer of its own, so the stack never leaves part of the Mac out
      unsaid. A point works it out from the means of the Mac and of the Apps and not from what each of
@@ -1101,8 +1106,9 @@ things follow, the last two by inference:
    and the readings in words.
    - It names the five Apps that used the most, on average or in the second under the pointer, since
      its graph has as many layers as the window's and no room for their key.
-   - Memory, temperature, fans, disk and network have one line each. Disk and network draw the sum of
-     what went both ways, since two lines in 18 points of height read as one.
+   - Memory, temperature, fans, disk and network have one line each where the graph is of one color.
+     Disk and network draw the sum of what went both ways, since two lines in 18 points of height read
+     as one.
    - While it stood open with the window closed, the app took 0.6% of a core on the same Mac.
 
    A warning sign stands left of the graph while the recording lacks readings, since a graph that
@@ -1132,7 +1138,7 @@ things follow, the last two by inference:
      nothing recorded is not the same as nothing happened. A week leaves out the days before the
      recording began.
    - A time has the App that did most over it, and none where the recording cannot say, as for the
-     network and the graphics.
+     graphics, and for the network before Flightdeck recorded it by App.
    - The first read of a day takes about a quarter of a second, and of a week under two, on a MacBook
      Pro Mac17,8 (M5 Pro). It runs beside the page, the day first, and each minute after that reads
      only the hour that changed.

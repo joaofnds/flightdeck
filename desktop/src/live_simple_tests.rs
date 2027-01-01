@@ -7,6 +7,7 @@ use super::{
 use crate::chart_axes::clock;
 use crate::charts::facts::{Highest, LineFacts};
 use crate::live_board::{Module, Placed};
+use crate::live_split_recorded::SplitRecorded;
 
 /// The last second of the half hour the page speaks of, at noon in UTC.
 const LAST: u64 = 1_796_126_400;
@@ -62,6 +63,8 @@ fn readings(lines: Vec<Heard>) -> Readings {
     Readings {
         when: half_hour(),
         lines,
+        split: SplitRecorded::Whole,
+        ways: None,
         all: None,
         verdict: None,
         fans: None,
@@ -135,7 +138,7 @@ mod the_layout {
         // and the list beside a chart over its split reaches no further than beside that one.
         // Method: lay out one of each kind in a window too short for the split.
         let placed = |part| modules(size(px(900.0), px(480.0)), part);
-        let alone = placed(Part::Network);
+        let alone = placed(Part::Graphics);
         let split = placed(Part::Disk);
 
         assert_eq!(end_row(&alone), 15);
@@ -156,7 +159,7 @@ mod the_layout {
             (chart.row + chart.rows, flow)
         };
 
-        assert_eq!(under(Part::Network), (26, None));
+        assert_eq!(under(Part::Graphics), (26, None));
         assert_eq!(under(Part::Power), (16, Some((Module::Flow, 16))));
     }
 
@@ -190,8 +193,8 @@ fn the_list_goes_round_at_its_ends() {
 
 mod by_app {
     use super::{
-        Highest, Part, Spoken, clock, heard, highest, one_second, others_named, readings, said,
-        spoken, stack,
+        Highest, Part, Readings, SplitRecorded, Spoken, clock, heard, highest, one_second,
+        others_named, readings, said, spoken, stack,
     };
 
     #[test]
@@ -363,6 +366,10 @@ mod by_app {
         assert_eq!(headline(Part::Processor, idle()), "The Mac has been quiet.");
         assert_eq!(headline(Part::Disk, idle()), "The disk has been idle.");
         assert_eq!(
+            headline(Part::Network, idle()),
+            "The network has been idle."
+        );
+        assert_eq!(
             headline(Part::Graphics, vec![heard("Graphics", 0.0)]),
             "Graphics have been idle."
         );
@@ -397,9 +404,14 @@ mod by_app {
             &[&["There is no reading for this time, which is not the same as zero."]],
         );
 
-        for part in [Part::Processor, Part::Memory, Part::Power, Part::Disk] {
+        for part in Part::ALL.into_iter().filter(|part| part.column().is_some()) {
             assert_eq!(spoken(part, &readings(lines.clone())), missing);
         }
+        let apart = Readings {
+            split: SplitRecorded::Nothing,
+            ..readings(lines)
+        };
+        assert_eq!(spoken(Part::Network, &apart), missing);
         for part in [Part::Network, Part::Graphics, Part::Temperature] {
             assert_eq!(spoken(part, &readings(Vec::new())), missing);
         }
@@ -655,6 +667,146 @@ mod by_app {
     }
 }
 
+mod for_the_network {
+    use super::{
+        HALF_HOUR, Heard, LAST, Part, Readings, SplitRecorded, clock, heard, highest, one_second,
+        readings, said, spoken, stack,
+    };
+
+    /// A network that moved 1.5 MB/s, a megabyte of it in, over a time whose Apps were `recorded`.
+    fn moved(lines: Vec<Heard>, recorded: SplitRecorded) -> Readings {
+        Readings {
+            split: recorded,
+            ways: Some([heard("In", 1.0), heard("Out", 0.5)]),
+            ..readings(lines)
+        }
+    }
+
+    fn by_app() -> Vec<Heard> {
+        stack(&[("Safari", 0.9), ("Mail", 0.3)], 0.3, 1.5)
+    }
+
+    #[test]
+    fn the_app_that_moved_most_leads_and_the_mac_s_bytes_add_up() {
+        // Goal: the page says who used the network and how many bytes that came to, which a person
+        // knows from a download, not a rate they would have to multiply.
+        // Method: an App that moved most of it, one that moved the most and not half, and an hour
+        // whose peak stood out.
+        let mut lines = by_app();
+        lines.last_mut().unwrap().facts.highest = Some(highest(9.0, 60));
+        let time = clock(LAST - 300, false);
+        let peak = format!("The graph peaks at 9.0 MB/s for one minute around {time}.");
+        let bytes = "The Mac received 1.8 GB and sent 900 MB.";
+
+        assert_eq!(
+            spoken(Part::Network, &moved(lines.clone(), SplitRecorded::Whole)),
+            said(
+                "Safari moved 60% of the network's data in the last 30 minutes",
+                &[&[bytes, &peak]]
+            )
+        );
+        lines[0].value = Some(0.6);
+        assert_eq!(
+            spoken(Part::Network, &moved(lines, SplitRecorded::Whole)),
+            said(
+                "Safari used the network most in the last 30 minutes",
+                &[&["It moved 40% of the data."], &[bytes, &peak]]
+            )
+        );
+    }
+
+    #[test]
+    fn it_gives_rates_at_one_second() {
+        // Goal: at a second, the readings are rates. Method: speak of one.
+        let mut readings = moved(by_app(), SplitRecorded::Whole);
+        readings.when = one_second();
+
+        assert_eq!(
+            spoken(Part::Network, &readings),
+            said(
+                "Safari moved 60% of the network's data at 12:00:00",
+                &[&["The Mac received 1.0 MB/s and sent 500 KB/s."]]
+            )
+        );
+    }
+
+    #[test]
+    fn what_belongs_to_no_app_gives_no_app_the_headline() {
+        // Goal: an App with a small part of the data is not said to lead it. Method: tie most of it
+        // to no App.
+        let lines = stack(&[("Safari", 0.3)], 1.2, 1.5);
+
+        assert_eq!(
+            spoken(Part::Network, &moved(lines, SplitRecorded::Whole)),
+            said(
+                "The Mac received 1.8 GB and sent 900 MB in the last 30 minutes",
+                &[&[
+                    "80% of it belongs to no app.",
+                    "Safari used the most of any app, 20% of it."
+                ]]
+            )
+        );
+    }
+
+    #[test]
+    fn a_time_before_the_apps_were_recorded_speaks_of_the_mac() {
+        // Goal: a recording older than the readings by App still says what the Mac moved, and why
+        // it names nobody. Method: a stack without its layers, a third of which went unread.
+        let mut lines = stack(&[], 0.0, 1.5);
+        for layer in &mut lines[..2] {
+            layer.value = None;
+        }
+        lines[2].facts.seconds_read = HALF_HOUR - 600;
+        let mut readings = moved(lines, SplitRecorded::Nothing);
+        let ways = readings.ways.as_mut().unwrap();
+        for way in ways {
+            way.facts.seconds_read = HALF_HOUR - 600;
+        }
+
+        assert_eq!(
+            spoken(Part::Network, &readings),
+            said(
+                "The Mac received 1.2 GB and sent 600 MB in the last 30 minutes",
+                &[
+                    &["There is no reading for 10 minutes of that time."],
+                    &["Flightdeck didn't record which app it was for then."]
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn a_time_with_the_apps_of_its_end_says_since_when() {
+        // Goal: an App's part of the whole time, of which the Apps were recorded for less, never
+        // reads as its part of the data. Method: Apps recorded for the last ten minutes.
+        let began = LAST - 600;
+        let time = clock(began, false);
+
+        assert_eq!(
+            spoken(Part::Network, &moved(by_app(), SplitRecorded::Since(began))),
+            said(
+                "The Mac received 1.8 GB and sent 900 MB in the last 30 minutes",
+                &[&[
+                    &format!("Flightdeck began to record which app it was for at {time}."),
+                    "Safari has moved the most since then."
+                ]]
+            )
+        );
+    }
+
+    #[test]
+    fn a_network_read_as_one_gives_its_rate() {
+        // Goal: what was moved is still told where the two ways apart are not read. Method: none.
+        let mut readings = moved(by_app(), SplitRecorded::Nothing);
+        readings.ways = None;
+
+        assert_eq!(
+            spoken(Part::Network, &readings).headline,
+            "The Mac moved 1.5 MB/s over the network on average in the last 30 minutes"
+        );
+    }
+}
+
 mod for_the_whole_mac {
     use super::{
         Fans, HALF_HOUR, LAST, Part, clock, heard, highest, one_second, readings, said, spoken,
@@ -664,62 +816,6 @@ mod for_the_whole_mac {
         "This counts the whole Mac.",
         "Flightdeck doesn't record which app it was for yet.",
     ];
-
-    #[test]
-    fn the_network_adds_up_what_it_moved() {
-        // Goal: bytes a person knows from a download, not a rate they would have to multiply.
-        // Method: a megabyte a second in and half of it out, with a third of the time unread.
-        let mut lines = vec![heard("In", 1.0), heard("Out", 0.5)];
-        lines[0].facts.seconds_read = 1200;
-
-        let spoken = spoken(Part::Network, &readings(lines));
-
-        assert_eq!(
-            spoken,
-            said(
-                "The Mac received 1.2 GB and sent 900 MB in the last 30 minutes",
-                &[
-                    &["There is no reading for 10 minutes of that time."],
-                    NO_APP
-                ]
-            )
-        );
-    }
-
-    #[test]
-    fn the_network_names_the_peak_of_the_busier_direction() {
-        // Goal: the words are about the peak that stands out on the graph.
-        // Method: send faster than receive at the peak, then the other way round.
-        let time = clock(LAST - 300, false);
-        let peak = |received: f32, sent: f32| {
-            let mut lines = vec![heard("In", 0.1), heard("Out", 0.1)];
-            lines[0].facts.highest = Some(highest(received, 60));
-            lines[1].facts.highest = Some(highest(sent, 60));
-            let mut spoken = spoken(Part::Network, &readings(lines));
-            spoken.lines.remove(0).remove(0)
-        };
-
-        assert_eq!(
-            peak(0.2, 1.4),
-            format!("The graph peaks at 1.4 MB/s sent for one minute around {time}.")
-        );
-        assert_eq!(
-            peak(3.0, 1.4),
-            format!("The graph peaks at 3.0 MB/s received for one minute around {time}.")
-        );
-    }
-
-    #[test]
-    fn the_network_gives_its_rate_at_one_second() {
-        // Goal: at a second, the reading is a rate. Method: speak of one.
-        let mut readings = readings(vec![heard("In", 1.0), heard("Out", 0.5)]);
-        readings.when = one_second();
-
-        assert_eq!(
-            spoken(Part::Network, &readings).headline,
-            "The Mac received 1.0 MB/s and sent 500 KB/s at 12:00:00"
-        );
-    }
 
     #[test]
     fn graphics_are_busy_or_idle() {

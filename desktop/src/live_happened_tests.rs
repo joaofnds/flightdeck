@@ -379,27 +379,97 @@ fn a_mean_of_minutes_says_how_many_it_is_the_mean_of() {
     assert_eq!(most(600), "45% in its busiest 10 minutes");
 }
 
+/// What is told of a network that moved 8 MB/s one way and 1 the other for three minutes, or for
+/// one where `down` is false the other way around, of which each of `apps` moved as much.
+fn network(down: bool, apps: &[(&str, f32)]) -> Happening {
+    let moved = |rate| line("", during(5..8, rate, 0.0));
+    let (received, sent) = if down { (8.0, 1.0) } else { (1.0, 8.0) };
+    let apps = apps.iter().map(|(name, rate)| Line {
+        name: (*name).into(),
+        ..moved(*rate)
+    });
+    let lines = Lines {
+        network_apps: apps.collect(),
+        network: moved(9.0),
+        received: moved(received),
+        sent: moved(sent),
+        ..Lines::default()
+    };
+    let found = happened(&lines, &HOUR).try_into();
+    let [found]: [Happening; 1] = found.expect("one busy stretch");
+    found
+}
+
 #[test]
-fn the_network_says_which_way_the_most_went() {
-    // Goal: a download is told from an upload, and nobody is named for it. Method: move 8 MB/s in
-    // and 1 out for three minutes, then the other way around.
-    let (many, few) = (during(5..8, 8.0, 0.0), during(5..8, 1.0, 0.0));
-    let received = line("In", many);
-    let sent = line("Out", few);
-    let title = |received: &Line, sent: &Line| {
-        let lines = Lines {
-            received: received.clone(),
-            sent: sent.clone(),
-            ..Lines::default()
-        };
-        let found = happened(&lines, &HOUR);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].detail(), "9.0 MB/s on average, app not recorded");
-        found[0].title.clone()
+fn the_network_says_which_way_the_most_went_and_who_moved_it() {
+    // Goal: a download is told from an upload, with the App that did most of it, and no App is said
+    // to have sent what may have been another's. Method: move 8 MB/s one way and 1 the other, with
+    // an App that did most of both, one that did as much as both ways of it could be, and none
+    // ahead.
+    let told = |down, apps| {
+        let found = network(down, apps);
+        let detail = found.detail();
+        (found.title, detail)
+    };
+    let said = |title: &str, detail: &str| (title.to_owned(), detail.to_owned());
+
+    let most = "7.0 MB/s of the network's 9.0 MB/s on average";
+    assert_eq!(
+        told(true, &[("Safari", 7.0), ("Mail", 1.0)]),
+        said("Safari downloaded a lot", most)
+    );
+    assert_eq!(
+        told(false, &[("Safari", 7.0)]),
+        said("Safari uploaded a lot", most)
+    );
+    assert_eq!(
+        told(true, &[("Safari", 3.0), ("Mail", 2.0)]),
+        said(
+            "A large download",
+            "9.0 MB/s on average, with Safari ahead at 3.0 MB/s"
+        )
+    );
+    assert_eq!(
+        told(false, &[]),
+        said("A large upload", "9.0 MB/s on average, app not recorded")
+    );
+}
+
+#[test]
+fn an_app_whose_way_is_not_known_kept_the_network_busy() {
+    // Goal: an App is never said to have downloaded what it may have sent. Method: an App that
+    // moved most of a network that went both ways alike, and one looked at alone, of which only
+    // the sum is known.
+    let busy = || line("Backup", during(5..8, 6.0, 0.0));
+    let both = Lines {
+        network_apps: vec![busy()],
+        network: line("", during(5..8, 10.0, 0.0)),
+        received: line("", during(5..8, 5.0, 0.0)),
+        sent: line("", during(5..8, 5.0, 0.0)),
+        ..Lines::default()
+    };
+    let alone = Lines {
+        network_apps: vec![busy()],
+        network: busy(),
+        ..Lines::default()
     };
 
-    assert_eq!(title(&received, &sent), "A large download");
-    assert_eq!(title(&sent, &received), "A large upload");
+    assert_eq!(
+        happened(&both, &HOUR),
+        [said(
+            minutes(5..8),
+            "Backup kept the network busy",
+            "6.0 MB/s of the network's 10 MB/s on average"
+        )]
+    );
+    assert_eq!(
+        happened(&alone, &HOUR),
+        [said(
+            minutes(5..8),
+            "Backup kept the network busy",
+            "6.0 MB/s on average"
+        )]
+    );
 }
 
 #[test]

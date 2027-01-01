@@ -1145,7 +1145,11 @@ fn a_network_graph_tells_an_idle_second_from_a_reset() {
         .read(&path, MORNING..MORNING + 4, PLOT_PIXELS, &mut points)
         .unwrap();
 
-    let network = chart(&points, MORNING + 1..MORNING + 4, "board-network");
+    let network = chart(
+        &points,
+        MORNING + 1..MORNING + 4,
+        "board-network-directions",
+    );
 
     let received = &network.lines[0];
     assert_eq!(received.name, "In");

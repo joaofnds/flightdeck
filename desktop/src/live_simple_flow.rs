@@ -17,7 +17,7 @@ pub(crate) const REST: &str = "All other apps";
 pub(crate) const REST_PROCESSES: &str = "All other processes";
 /// The most Apps named beside one singled out, past which their bands draw the eye from its own.
 const OTHERS_MAX: usize = 6;
-/// What ran without the recording saying who started it.
+/// What the recording does not say whose it was, or who started it.
 pub(crate) const NOT_RECORDED: &str = "Not recorded";
 /// The most programs named, past which none is large.
 const PROGRAMS_MAX: usize = 9;
@@ -167,6 +167,22 @@ fn shares_named<const REST_COUNT: usize>(
     }
     apps.extend(rest.into_iter().filter(|share| share.value > least));
     apps
+}
+
+/// Has `shares`, over a time the recording does not have the Apps of all along, call what it names
+/// no App for what it is, since the Apps did most of it.
+pub(crate) fn unrecorded(shares: &mut Vec<Share>) {
+    let Some(place) = shares.iter().position(|share| share.name == REST_OF_MAC) else {
+        return;
+    };
+    let rest = shares[place].value;
+    let mut others = shares.iter_mut();
+    if let Some(unknown) = others.find(|share| share.name == NOT_RECORDED) {
+        unknown.value += rest;
+        shares.remove(place);
+    } else {
+        NOT_RECORDED.clone_into(&mut shares[place].name);
+    }
 }
 
 /// What the rest of the Mac used beside the only share of `shares`, which alone would fill the

@@ -9,7 +9,10 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use gpui::{Entity, TestAppContext, VisualTestContext, WindowOptions};
 use recording_files::lifecycle::{Outcome, Recording};
-use recording_files::second::Second;
+use recording_files::second::{
+    Absence, Attribution, NETWORK_RECEIVED_BYTES, NETWORK_SENT_BYTES, NetworkBytes, NetworkRow,
+    PROCESS_READINGS, ProcessIdentity, Second, SecondProcess, Usage,
+};
 use serde_json::json;
 
 use super::{
@@ -20,11 +23,14 @@ use crate::chart_axes::{clock, clock_dated, interval_text};
 use crate::live_board_bar::today_or;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_projection::files_projection::tests::{
-    append_every_reading_of_apps, appender_start, cpu_second_at, recording_path,
+    append_every_reading_of_apps, appender_start, cpu_second_at, recording_path, tick_at,
 };
 
 #[path = "control_edit_tests.rs"]
 mod edit;
+
+/// The process `draw_traffic` appends, as the process search names it.
+const WORKER: &str = "00000000000000000000000000000001:501";
 
 macro_rules! measured_command_case {
     ($name:ident, $line:expr) => {
@@ -2319,7 +2325,12 @@ fn process_open_shows_the_counters_of_a_listed_process(cx: &mut TestAppContext) 
             "disk_written": "10 MB",
             "status": "Partial coverage · a complete lifetime cannot be placed in this range",
             "memory": null,
-            "network": null,
+            "network": {
+                "received": "10 MB", "sent": "10 MB", "within": null,
+                "counted": "What macOS counted between this process and everything outside this \
+                            Mac.",
+                "partial": false, "external": [10_000_000, 10_000_000], "sockets": null,
+            },
             "counters": [
                 {
                     "label": "User",
@@ -2445,7 +2456,7 @@ fn a_six_hour_replay_selects_the_old_owner_and_keeps_the_copy_separate(cx: &mut 
     assert!(newest["held_second"].is_null());
 
     driver.result("range 1440");
-    driver.result("table board-network");
+    driver.result("table board-network-directions");
     driver.result("hold-highest Out");
     assert_eq!(driver.page()["held_second"], 10_000);
     driver.result("process find");
@@ -2490,7 +2501,8 @@ fn two_images_in_one_tick_keep_the_process_card_without_assigning_traffic(cx: &m
     assert_eq!(detail["title"], "Replacement · PID 101");
     assert_eq!(detail["memory"]["resident"], "–");
     assert_eq!(detail["memory"]["footprint"], "–");
-    assert_eq!(detail["network"], serde_json::Value::Null);
+    assert_eq!(detail["network"]["received"], "–");
+    assert_eq!(detail["network"]["sent"], "–");
     assert!(detail["counters"].is_array());
     assert!(detail.get("transfer").is_none());
     harness.teardown();
@@ -3085,80 +3097,154 @@ fn a_held_process_shows_only_its_own_memory_even_on_the_first_tick(cx: &mut Test
 }
 
 #[gpui::test]
-fn a_held_process_says_that_macos_left_some_of_its_traffic_out(cx: &mut TestAppContext) {
-    // Goal: the card of a process gives what it received and sent, and says so where macOS gave
-    // no count for some of its connections.
-    // Method: hold a second whose six counts differ and are marked partial, and compare the reply
-    // and the window with them.
+fn a_held_process_gives_what_it_moved_past_this_mac(cx: &mut TestAppContext) {
+    // Goal: the card of a process gives all it received and sent in the second, as the graphs do,
+    // and what stayed within the Mac apart from it.
+    // Method: hold a second whose sockets counted a part of what the process moved, and compare
+    // the reply and the window with both.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
-    driver.draw_every_reading_to(10_000);
+    let sockets = NetworkBytes {
+        loopback_rx: 4_200_000,
+        loopback_tx: 30_000,
+        other_rx: 101,
+        partial: true,
+        ..NetworkBytes::default()
+    };
+    driver.draw_traffic(&[(None, None), (Some([19_000_000, 400_000]), Some(sockets))]);
 
-    driver.open_held_process(10_000, "00000000000000000000000000000001:101");
+    driver.open_held_process(10_000, WORKER);
     let network = driver.page()["process"]["detail"]["network"].clone();
 
+    assert_eq!(network["received"], "19 MB");
+    assert_eq!(network["sent"], "400 KB");
+    assert_eq!(network["within"], "4.2 MB in, 30 KB out");
+    assert_eq!(network["external"], json!([19_000_000, 400_000]));
+    assert_eq!(network["sockets"]["other"], json!([101, 0]));
+    driver.shows("process-network:19 MB:400 KB");
+    driver.shows("process-network-within:4.2 MB in, 30 KB out");
+    let partial = driver.context.debug_bounds("process-network-partial");
+    assert!(partial.is_none());
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_second_an_older_flightdeck_recorded_gives_what_the_sockets_counted(cx: &mut TestAppContext) {
+    // Goal: a second recorded before Flightdeck read all a process moved still gives what it
+    // holds, says that some can be missing, and says so where macOS gave no count for some of its
+    // connections.
+    // Method: hold a second whose six counts at the sockets differ and are marked partial, and
+    // compare the reply and the window with them.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    let sockets = NetworkBytes {
+        loopback_rx: 101,
+        loopback_tx: 202,
+        other_rx: 303,
+        other_tx: 404,
+        unknown_rx: 505,
+        unknown_tx: 606,
+        partial: true,
+    };
+    driver.draw_traffic(&[(None, None), (None, Some(sockets))]);
+
+    driver.open_held_process(10_000, WORKER);
+    let network = driver.page()["process"]["detail"]["network"].clone();
+
+    let counted = network["counted"].as_str().unwrap();
+    assert!(counted.ends_with("Some web traffic can be missing."));
+    assert_eq!(network["partial"], true);
+    assert_eq!(network["external"], serde_json::Value::Null);
     assert_eq!(
-        network,
-        json!({
-            "received": "1 KB, <1 KB within this Mac",
-            "sent": "1 KB, <1 KB within this Mac",
-            "partial": true,
-            "bytes": {"loopback": [101, 202], "other": [303, 404], "unknown": [505, 606]},
-        })
+        network["sockets"],
+        json!({"loopback": [101, 202], "other": [303, 404], "unknown": [505, 606]})
     );
     let shown = "process-network:1 KB, <1 KB within this Mac:1 KB, <1 KB within this Mac";
-    assert!(driver.context.debug_bounds(shown).is_some());
-    assert!(
-        driver
-            .context
-            .debug_bounds("process-network-partial")
-            .is_some()
-    );
+    driver.shows(shown);
+    driver.shows("process-network-partial");
     harness.teardown();
 }
 
 #[gpui::test]
 fn a_held_process_keeps_measured_zero_network_bytes(cx: &mut TestAppContext) {
-    // Goal: a process whose connections rested reads none, which is not a missing count.
-    // Method: hold an idle second before its traffic begins and read the reply and the window.
+    // Goal: a process that moved nothing reads none, which is not a missing count.
+    // Method: hold an idle second and read the reply and the window.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
-    driver.draw_every_reading_to(10_000);
+    driver.draw_traffic(&[(None, None), (Some([0, 0]), Some(NetworkBytes::default()))]);
 
-    driver.open_held_process(9999, "00000000000000000000000000000001:101");
+    driver.open_held_process(10_000, WORKER);
     let network = driver.page()["process"]["detail"]["network"].clone();
 
-    assert_eq!(
-        network,
-        json!({
-            "received": "0 KB", "sent": "0 KB", "partial": false,
-            "bytes": {"loopback": [0, 0], "other": [0, 0], "unknown": [0, 0]},
-        })
-    );
-    let shown = "process-network:0 KB:0 KB";
-    assert!(driver.context.debug_bounds(shown).is_some());
-    assert!(
-        driver
-            .context
-            .debug_bounds("process-network-partial")
-            .is_none()
-    );
+    assert_eq!(network["external"], json!([0, 0]));
+    assert_eq!(network["within"], serde_json::Value::Null);
+    driver.shows("process-network:0 KB:0 KB");
     harness.teardown();
 }
 
 #[gpui::test]
 fn a_held_process_without_network_readings_shows_dashes(cx: &mut TestAppContext) {
     // Goal: a process whose traffic macOS gave no count for reads as unknown, not as none.
-    // Method: hold a second with CPU and disk readings only, and read the reply and the window.
+    // Method: hold a second with CPU readings only, and read the reply and the window.
     let mut harness = ControlHarness::setup(cx);
     let driver = &mut harness.driver;
-    driver.draw_every_reading_to(10_000);
+    driver.draw_traffic(&[(None, None), (None, None)]);
 
-    driver.open_held_process(9999, "00000000000000000000000000000001:100");
+    driver.open_held_process(10_000, WORKER);
     let network = driver.page()["process"]["detail"]["network"].clone();
 
-    assert_eq!(network, serde_json::Value::Null);
-    assert!(driver.context.debug_bounds("process-network:–:–").is_some());
+    assert_eq!(network["external"], serde_json::Value::Null);
+    assert_eq!(network["sockets"], serde_json::Value::Null);
+    driver.shows("process-network:–:–");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_process_gives_what_it_moved_over_a_range_and_since_when(cx: &mut TestAppContext) {
+    // Goal: who looks for the program that downloaded a lot reads how much it was over the whole
+    // range, and since when where Flightdeck began to record that only later.
+    // Method: have a process move bytes in each of its last two seconds, after ten seconds without
+    // a reading and then after one more, which is longer than a recorder takes to start.
+    let moved = (Some([1_500_000_000, 2_000_000]), None);
+    for (unread, since) in [(10, ""), (11, " since ")] {
+        let mut harness = ControlHarness::setup(cx);
+        let driver = &mut harness.driver;
+        let mut traffic = vec![(None, None); unread];
+        traffic.extend([moved, moved]);
+        driver.draw_traffic(&traffic);
+
+        driver.result("process find");
+        driver.result(&format!("process open {WORKER}"));
+        let network = driver.page()["process"]["detail"]["network"].clone();
+
+        let since = if since.is_empty() {
+            String::new()
+        } else {
+            format!("{since}{}", clock_dated(9_999, today_or(9_999), false))
+        };
+        assert_eq!(network["received"], format!("3.0 GB{since}"));
+        assert_eq!(network["sent"], format!("4.0 MB{since}"));
+        harness.teardown();
+    }
+}
+
+#[gpui::test]
+fn a_range_recorded_before_all_traffic_was_says_nothing_of_it(cx: &mut TestAppContext) {
+    // Goal: a range that holds only what the sockets counted gives no total, which would be short.
+    // Method: read the card of a process whose sockets counted bytes and nothing else did.
+    let mut harness = ControlHarness::setup(cx);
+    let driver = &mut harness.driver;
+    let sockets = NetworkBytes {
+        other_rx: 303,
+        ..NetworkBytes::default()
+    };
+    driver.draw_traffic(&[(None, None), (None, Some(sockets))]);
+
+    driver.result("process find");
+    driver.result(&format!("process open {WORKER}"));
+
+    let detail = driver.page()["process"]["detail"].clone();
+    assert_eq!(detail["network"], serde_json::Value::Null);
     harness.teardown();
 }
 
@@ -3950,18 +4036,67 @@ impl ControlDriver {
         self.result(&format!("process open {key}"));
     }
 
+    /// Whether the window drew what `selector` names.
+    fn shows(&mut self, selector: &'static str) {
+        let drawn = self.context.debug_bounds(selector);
+        assert!(drawn.is_some(), "{selector}");
+    }
+
+    /// Appends the process `WORKER` over the seconds up to 10,000, one for each of `traffic`, which
+    /// gives the bytes it received from outside this Mac and sent there, and those its sockets
+    /// counted, each none where the second holds no reading of them. The first second has neither,
+    /// since no tick before it gives a change.
+    fn draw_traffic(&mut self, traffic: &[(Option<[i64; 2]>, Option<NetworkBytes>)]) {
+        let recording = Recording::open(&self.recording).unwrap();
+        let mut appender = appender_start(&recording, [1; 16]);
+        let mut second = Second::new();
+        let first = 10_001 - u64::try_from(traffic.len()).unwrap();
+        for (tick, (external, sockets)) in (0..).zip(traffic) {
+            tick_at(&mut second, first + tick, tick);
+            let mut usage = Usage::read([0; PROCESS_READINGS]);
+            for (place, field) in [NETWORK_RECEIVED_BYTES, NETWORK_SENT_BYTES]
+                .into_iter()
+                .enumerate()
+            {
+                match external {
+                    Some(bytes) => usage.values[field] = bytes[place],
+                    None => usage.withhold(field, Absence::NoBaseline),
+                }
+            }
+            second.processes.push(SecondProcess {
+                identity: ProcessIdentity {
+                    pid: 101,
+                    unique_id: 501,
+                    pid_version: 1,
+                    start_awake_ns: 0,
+                },
+                program: 0,
+                usage,
+                attribution: Attribution::App,
+            });
+            let sockets = sockets.map(|bytes| NetworkRow { row: 0, bytes });
+            second.network.extend(sockets);
+            let outcome = appender.append(&second, |_| model::programs::Program {
+                executable_name: b"worker",
+                app_path: Some(b"/Applications/Example.app"),
+            });
+            assert_eq!(outcome, Outcome::Written);
+        }
+        appender.close();
+        self.clock_second.set(10_001);
+        self.view.update(&mut self.context, LiveDashboard::tick);
+        self.context.run_until_parked();
+    }
+
     fn draw_workers(&mut self) {
-        use recording_files::second::{
-            Absence, Attribution, FOOTPRINT_BYTES, ProcessIdentity, RESIDENT_BYTES, SecondProcess,
-            Usage,
-        };
+        use recording_files::second::{FOOTPRINT_BYTES, RESIDENT_BYTES};
         let recording = Recording::open(&self.recording).unwrap();
         let mut appender = appender_start(&recording, [1; 16]);
         let mut second = Second::new();
         for tick in 0..2 {
             cpu_second_at(&mut second, 10_000 + tick, tick);
             for (pid, unique_id) in [(101, 501), (102, 502)] {
-                let mut usage = Usage::read([0; recording_files::second::PROCESS_READINGS]);
+                let mut usage = Usage::read([0; PROCESS_READINGS]);
                 if tick == 0 && pid == 102 {
                     usage.withhold(FOOTPRINT_BYTES, Absence::Refused);
                 } else {

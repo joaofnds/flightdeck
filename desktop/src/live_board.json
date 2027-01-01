@@ -1,15 +1,25 @@
 {
   "graphs": [
     {
-      "id": "board-network",
-      "title": "Network",
+      "id": "board-network-directions",
+      "title": "Network in and out",
       "group": "Disk and network",
-      "help": "What the Mac received and sent. Flightdeck does not record which App it was for.",
+      "help": "What everything on the Mac received and sent, over every connection that leaves it.",
       "lines": [
         {"reading": "network_rx_bps", "name": "In"},
         {"reading": "network_tx_bps", "name": "Out"}
       ],
       "mirrored": true
+    },
+    {
+      "id": "board-disk-response",
+      "title": "Disk response",
+      "group": "Disk and network",
+      "help": "How long the disk took to finish a read or a write, on average.",
+      "lines": [
+        {"reading": "storage.read_mean_ms", "name": "Read"},
+        {"reading": "storage.write_mean_ms", "name": "Write"}
+      ]
     },
     {
       "id": "board-graphics",
@@ -166,6 +176,16 @@
       "whole": "storage.read_write_bps"
     },
     {
+      "id": "board-network",
+      "title": "Network",
+      "group": "Disk and network",
+      "help": "The bytes each App's processes received and sent, over every connection that leaves the Mac. The rest of the Mac is what macOS counts for no App.",
+      "reading": "network_bytes",
+      "by": "app",
+      "apart": 6,
+      "whole": "network_rx_tx_bps"
+    },
+    {
       "id": "board-power",
       "title": "Power",
       "group": "Heat and power",
@@ -191,11 +211,13 @@
     {"show": "board-clock", "column": 9, "row": 23, "columns": 3, "rows": 5},
     {"show": "board-fans", "column": 0, "row": 28, "columns": 3, "rows": 5},
     {"show": "board-load", "column": 3, "row": 28, "columns": 3, "rows": 5},
-    {"show": "board-operations", "column": 6, "row": 28, "columns": 3, "rows": 5},
+    {"show": "board-network-directions", "column": 6, "row": 28, "columns": 3, "rows": 5},
     {"show": "board-battery", "column": 9, "row": 28, "columns": 3, "rows": 5},
-    {"show": "happened", "column": 0, "row": 33, "columns": 6, "rows": 13},
+    {"show": "happened", "column": 0, "row": 33, "columns": 6, "rows": 18},
     {"show": "board-swap", "column": 6, "row": 33, "columns": 3, "rows": 5},
     {"show": "board-page-ins", "column": 9, "row": 33, "columns": 3, "rows": 5},
-    {"show": "this-mac", "column": 6, "row": 38, "columns": 6, "rows": 8}
+    {"show": "board-operations", "column": 6, "row": 38, "columns": 3, "rows": 5},
+    {"show": "board-disk-response", "column": 9, "row": 38, "columns": 3, "rows": 5},
+    {"show": "this-mac", "column": 6, "row": 43, "columns": 6, "rows": 8}
   ]
 }

@@ -360,9 +360,11 @@ files and sockets for controlled children after exit. Settings in the installed 
 offers both histories, off until the user turns one on. Until they are
 [checked there](sensitive-detail.md#still-to-check), their inventory rows remain missing.
 
-The [process card](recording-research.md#c5-process-network-bytes) shows numeric
-traffic for reported sockets at a held second. Counts can miss HTTP/2 and
-HTTP/3 transfers. They cannot identify a file, destination or cause.
+The process card and every page by App show the
+[external traffic](recording-research.md#what-every-process-sends-and-receives) of each
+process, HTTP/2 and HTTP/3 included. The card adds what stayed within the Mac at a held
+second from the [sockets macOS reports](recording-research.md#c5-process-network-bytes).
+Neither count can identify a file, destination or cause.
 
 **Limit of the comparison.** The catalog includes conditional fields even
 when the only evidence is a label. Exhaustive coverage still needs confirmation

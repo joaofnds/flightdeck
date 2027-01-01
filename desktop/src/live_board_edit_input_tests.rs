@@ -199,7 +199,7 @@ mod with_the_keyboard {
 
         board.keys("shift-down shift-down");
 
-        assert_eq!(board.place("this-mac"), Some(place(6, 38, 6, 10)));
+        assert_eq!(board.place("this-mac"), Some(place(6, 43, 6, 10)));
         board.close();
     }
 

@@ -38,7 +38,8 @@ const MEGABYTE: f64 = 1e6;
 /// What a minute has to read of an App for the App to be kept in its hour, which leaves out those
 /// that never come near what did most.
 const PERCENT_MIN: f32 = 0.5;
-const MEGABYTES_MIN: f32 = 1.0;
+const DISK_MEGABYTES_MIN: f32 = 1.0;
+const NETWORK_MEGABYTES_MIN: f32 = 0.1;
 const GIGABYTES_MIN: f32 = 0.125;
 
 /// A reading of each minute of an hour, none for one nobody read.
@@ -58,18 +59,20 @@ pub(crate) enum Did {
     Processor,
     /// In megabytes a second.
     Disk,
+    Network,
     /// In gigabytes held.
     Memory,
 }
 
 impl Did {
-    const ALL: [Self; 3] = [Self::Processor, Self::Disk, Self::Memory];
+    const ALL: [Self; 4] = [Self::Processor, Self::Disk, Self::Network, Self::Memory];
 
     /// What the recording calls it.
     const fn measure(self) -> &'static str {
         match self {
             Self::Processor => "cpu_ns",
             Self::Disk => "disk_bytes",
+            Self::Network => "network_bytes",
             Self::Memory => "footprint_bytes",
         }
     }
@@ -82,7 +85,7 @@ impl Did {
                 let units = processor_units(cores)?;
                 Some(f64::from(units.divisor))
             }
-            Self::Disk => Some(MEGABYTE),
+            Self::Disk | Self::Network => Some(MEGABYTE),
             Self::Memory => Some(GIBIBYTE),
         }
     }
@@ -91,7 +94,8 @@ impl Did {
     const fn least(self) -> f32 {
         match self {
             Self::Processor => PERCENT_MIN,
-            Self::Disk => MEGABYTES_MIN,
+            Self::Disk => DISK_MEGABYTES_MIN,
+            Self::Network => NETWORK_MEGABYTES_MIN,
             Self::Memory => GIGABYTES_MIN,
         }
     }
@@ -111,6 +115,8 @@ pub(crate) struct Hour {
     pub(crate) memory: Minutes,
     pub(crate) memory_all: Minutes,
     pub(crate) disk: Minutes,
+    /// What was received and sent together, and each apart.
+    pub(crate) network: Minutes,
     pub(crate) received: Minutes,
     pub(crate) sent: Minutes,
     pub(crate) fans: Minutes,
@@ -128,6 +134,7 @@ pub(crate) struct Hour {
     heat_highest: Minutes,
     processor_apps: Vec<AppMinutes>,
     disk_apps: Vec<AppMinutes>,
+    network_apps: Vec<AppMinutes>,
     memory_apps: Vec<AppMinutes>,
 }
 
@@ -141,6 +148,7 @@ impl Hour {
             memory: [None; HOUR_MINUTES],
             memory_all: [None; HOUR_MINUTES],
             disk: [None; HOUR_MINUTES],
+            network: [None; HOUR_MINUTES],
             received: [None; HOUR_MINUTES],
             sent: [None; HOUR_MINUTES],
             fans: [None; HOUR_MINUTES],
@@ -154,18 +162,20 @@ impl Hour {
             heat_highest: [None; HOUR_MINUTES],
             processor_apps: Vec::new(),
             disk_apps: Vec::new(),
+            network_apps: Vec::new(),
             memory_apps: Vec::new(),
         }
     }
 
     /// Each reading of the whole Mac, with what one of its unit is in the recording.
-    fn whole(&mut self) -> [(Line, f64, &mut Minutes); 10] {
+    fn whole(&mut self) -> [(Line, f64, &mut Minutes); 11] {
         [
             (Line::CpuBusy, 1.0, &mut self.processor),
             (Line::GpuActive, 1.0, &mut self.graphics),
             (Line::MemoryUsed, GIBIBYTE, &mut self.memory),
             (Line::MemoryTotal, GIBIBYTE, &mut self.memory_all),
             (Line::DiskReadWritten, MEGABYTE, &mut self.disk),
+            (Line::NetworkReceivedSent, MEGABYTE, &mut self.network),
             (Line::NetworkReceived, MEGABYTE, &mut self.received),
             (Line::NetworkSent, MEGABYTE, &mut self.sent),
             (Line::FanMean, 1.0, &mut self.fans),
@@ -190,6 +200,7 @@ impl Hour {
         match did {
             Did::Processor => &self.processor_apps,
             Did::Disk => &self.disk_apps,
+            Did::Network => &self.network_apps,
             Did::Memory => &self.memory_apps,
         }
     }
@@ -382,6 +393,8 @@ impl Week {
             graphics: line(|hour| &hour.graphics),
             disk_apps: WeekApps(self, Did::Disk),
             disk: line(|hour| &hour.disk),
+            network_apps: WeekApps(self, Did::Network),
+            network: line(|hour| &hour.network),
             received: line(|hour| &hour.received),
             sent: line(|hour| &hour.sent),
             memory_apps: WeekApps(self, Did::Memory),
@@ -551,6 +564,7 @@ fn apps_read(
         let apps = match did {
             Did::Processor => &mut hour.processor_apps,
             Did::Disk => &mut hour.disk_apps,
+            Did::Network => &mut hour.network_apps,
             Did::Memory => &mut hour.memory_apps,
         };
         apps.push(AppMinutes { app, read });

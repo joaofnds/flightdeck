@@ -8,7 +8,7 @@ use crate::charts::states::StateRow;
 use crate::live_board_format::Format;
 use crate::live_stretches::{
     DISK_BUSY, FANS_SPUN_UP, HALF_BUSY, NETWORK_BUSY, PRESSED, QUIET, WORKED, covered, highest,
-    mean, places, rises, stretches, summed, within,
+    mean, places, rises, stretches, within,
 };
 
 /// A stretch that stood out.
@@ -78,6 +78,10 @@ pub(crate) struct LinesOf<Apps> {
     /// In megabytes a second.
     pub(crate) disk_apps: Apps,
     pub(crate) disk: Line,
+    pub(crate) network_apps: Apps,
+    /// What the whole Mac received and sent together, and each apart. Of one App or process only
+    /// the first is known.
+    pub(crate) network: Line,
     pub(crate) received: Line,
     pub(crate) sent: Line,
     /// In gigabytes.
@@ -140,9 +144,8 @@ pub(crate) fn happened<Apps: AppReads>(
     for seconds in stretches(&lines.disk.reads, range, DISK_BUSY) {
         happenings.push(disk_busy(lines, seconds));
     }
-    let moved = summed(&lines.received.reads, &lines.sent.reads);
-    for seconds in stretches(&moved, range, NETWORK_BUSY) {
-        happenings.push(network_busy(lines, &moved, seconds));
+    for seconds in stretches(&lines.network.reads, range, NETWORK_BUSY) {
+        happenings.push(network_busy(lines, seconds));
     }
     for rise in rises(&lines.memory.reads, range) {
         happenings.push(memory_grew(lines, &rise));
@@ -205,27 +208,37 @@ fn graphics_busy(reads: &[LineStretch], seconds: Range<u64>) -> Happening {
 }
 
 fn disk_busy<Apps: AppReads>(lines: &LinesOf<Apps>, seconds: Range<u64>) -> Happening {
-    let whole = mean(&lines.disk.reads, &seconds).unwrap_or(0.0);
-    let ahead = ahead(&lines.disk_apps, &seconds);
-    let mut rates = usual_and_most(&lines.disk.reads, &seconds, Format::Rate);
-    match ahead {
-        Some((app, moved)) if share(moved, whole) >= LED_SHARE_MIN => {
-            if let Some(own) = part_reading((moved, whole), Format::Rate) {
-                rates[0] = format!("{own} of the disk's {}", rates[0]);
+    let (led, details) = moved((&lines.disk.reads, &lines.disk_apps), &seconds, "disk");
+    let title = match led {
+        Some((app, _)) => format!("{app} kept the disk busy"),
+        None => "The disk was busy".into(),
+    };
+    Happening {
+        seconds,
+        title,
+        details,
+    }
+}
+
+/// The App that moved most of what the whole Mac, which read `whole`, moved through `device` over
+/// `seconds`, and how much on average, none where no App did. What is said of them goes beside it.
+fn moved(
+    (whole, apps): (&[LineStretch], &impl AppReads),
+    seconds: &Range<u64>,
+    device: &str,
+) -> (Option<(String, f32)>, Vec<String>) {
+    let all = mean(whole, seconds).unwrap_or(0.0);
+    let mut rates = usual_and_most(whole, seconds, Format::Rate);
+    match ahead(apps, seconds) {
+        Some((app, own)) if share(own, all) >= LED_SHARE_MIN => {
+            if let Some(own) = part_reading((own, all), Format::Rate) {
+                rates[0] = format!("{own} of the {device}'s {}", rates[0]);
             }
-            Happening {
-                seconds,
-                title: format!("{app} kept the disk busy"),
-                details: rates,
-            }
+            (Some((app, own)), rates)
         }
-        _ => {
-            let ahead = ahead.map(|ahead| ahead_said(ahead, Format::Rate));
-            Happening {
-                seconds,
-                title: "The disk was busy".into(),
-                details: rates.into_iter().chain(ahead).collect(),
-            }
+        ahead => {
+            rates.extend(ahead.map(|ahead| ahead_said(ahead, Format::Rate)));
+            (None, rates)
         }
     }
 }
@@ -248,23 +261,32 @@ fn ahead_said((app, did): (String, f32), format: Format) -> String {
     format!("with {app} ahead at {}", format.reading(Some(did)))
 }
 
-fn network_busy<Apps: AppReads>(
-    lines: &LinesOf<Apps>,
-    moved: &[LineStretch],
-    seconds: Range<u64>,
-) -> Happening {
-    let received = mean(&lines.received.reads, &seconds).unwrap_or(0.0);
-    let sent = mean(&lines.sent.reads, &seconds).unwrap_or(0.0);
-    let title = if received >= sent {
-        "A large download"
-    } else {
-        "A large upload"
+fn network_busy<Apps: AppReads>(lines: &LinesOf<Apps>, seconds: Range<u64>) -> Happening {
+    let apps = &lines.network_apps;
+    let (led, mut details) = moved((&lines.network.reads, apps), &seconds, "network");
+    if apps.means(&seconds).is_empty() {
+        details.push(APP_NOT_RECORDED.into());
+    }
+    let received = mean(&lines.received.reads, &seconds);
+    let ways = received.zip(mean(&lines.sent.reads, &seconds));
+    let title = match (led, ways) {
+        (Some((app, own)), Some((received, sent))) if own > 2.0 * received.min(sent) => {
+            // Even if all that went the other way was this App's, most of its own went this way.
+            let did = if received >= sent {
+                "downloaded"
+            } else {
+                "uploaded"
+            };
+            format!("{app} {did} a lot")
+        }
+        (Some((app, _)), _) => format!("{app} kept the network busy"),
+        (None, Some((received, sent))) if received < sent => "A large upload".into(),
+        (None, Some(_)) => "A large download".into(),
+        (None, None) => "The network was busy".into(),
     };
-    let mut details = usual_and_most(moved, &seconds, Format::Rate);
-    details.push(APP_NOT_RECORDED.into());
     Happening {
         seconds,
-        title: title.into(),
+        title,
         details,
     }
 }

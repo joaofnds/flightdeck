@@ -1224,7 +1224,7 @@ const HELP: &[&str] = &[
     "settings",
     "single-out APP_KEY|PROCESS_KEY|none",
     "table PANEL_ID|none",
-    "sort-apps app|cpu|memory|disk|power|processes|pid",
+    "sort-apps app|cpu|memory|disk|network|power|processes|pid",
     "step back|forward",
     "resize WIDTH HEIGHT",
     "move X Y",

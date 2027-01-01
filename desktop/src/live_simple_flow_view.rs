@@ -12,6 +12,7 @@ use recording_files::apps::KeyKind;
 use recording_files::read::OwnerProcess;
 
 use super::super::board_view::{board_notice, module_heading};
+use super::simple_split;
 use crate::charts;
 use crate::live_board::{MODULE_PADDING, Module, Sort, ink};
 use crate::live_board_format::Format;
@@ -23,6 +24,7 @@ use crate::live_projection::{AppKeyed, BoardTable};
 use crate::live_purpose::view::Explained;
 use crate::live_simple::flow::{self, Band, FlowBy, Inner, Share};
 use crate::live_simple::{Heard, Part, When, flow_note, format_of};
+use crate::live_split_recorded::SplitRecorded;
 use crate::live_started::Subject;
 
 #[path = "live_simple_flow_started.rs"]
@@ -30,6 +32,8 @@ mod started;
 
 /// What the module is called.
 pub(crate) const FLOW_TITLE: &str = "Where it went";
+/// Said where the recording has the whole Mac's reading alone.
+const APPS_NOT_RECORDED: &str = "Apps not recorded";
 const NOTE_HEIGHT: f32 = 20.0;
 /// Where the choice of whose work a band holds stands, under the heading.
 const BY_TOP: f32 = 32.0;
@@ -160,13 +164,19 @@ impl LiveDashboard {
         };
         let room = module.height - px(TOP + MODULE_PADDING);
         let by = self.flow_by_drawn(part);
-        let split = self.flow_split((part, by), &lines, f32::from(room));
+        let panel = self.board_panel(part.chart());
+        let recorded = panel.map(|panel| simple_split((part, panel), &lines, when.second));
+        let mut split = self.flow_split((part, by), &lines, f32::from(room));
+        if matches!(recorded, Some(SplitRecorded::Since(_))) {
+            flow::unrecorded(&mut split.shares);
+        }
         let (whole, format) = (split.whole, split.format);
         let bands = flow::bands(split.shares, &split.inner, (f32::from(room), split.calm));
         let splits = bands.iter().any(|band| !band.inner.is_empty());
         let reaches = Reaches::of(module.width, splits);
         let labels = self.flow_labels((part, by), (&bands, format), reaches, cx);
         let notice = match by {
+            _ if recorded == Some(SplitRecorded::Nothing) => Some(APPS_NOT_RECORDED),
             FlowBy::Program => self.flow_notice(part, whole, &bands),
             FlowBy::Starter => self.flow_started_notice(part),
         };

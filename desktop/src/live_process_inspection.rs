@@ -18,8 +18,8 @@ use recording_files::read::incident::{
 };
 use recording_files::read::{OwnerProcess, Points, Reader};
 use recording_files::second::{
-    DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FASTEST_NS, FOOTPRINT_BYTES, NetworkBytes,
-    RESIDENT_BYTES, SYSTEM_NS, USER_NS,
+    DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FASTEST_NS, FOOTPRINT_BYTES,
+    NETWORK_RECEIVED_BYTES, NETWORK_SENT_BYTES, NetworkBytes, RESIDENT_BYTES, SYSTEM_NS, USER_NS,
 };
 
 use super::work::LONG_READ;
@@ -142,6 +142,11 @@ struct Observed {
     memory_highest: Option<u64>,
     /// The bytes it read from disk and those it wrote there, none where no sample read a change.
     disk_bytes: [Option<u64>; 2],
+    /// The bytes it received from outside this Mac and those it sent there, none where no sample
+    /// read them.
+    network_bytes: [Option<u64>; 2],
+    /// The first wall second whose sample read `network_bytes`.
+    network_first: Option<u64>,
     energy: Energy,
     on_fastest: OnFastest,
 }
@@ -225,12 +230,17 @@ impl Observed {
             let measured = measured && usage.has(field);
             measured.then(|| u64::try_from(change).map_err(|_| ReadError::Refused))
         };
-        let fields = [DISK_READ_BYTES, DISK_WRITTEN_BYTES];
-        for (total, field) in self.disk_bytes.iter_mut().zip(fields) {
+        let disk = [DISK_READ_BYTES, DISK_WRITTEN_BYTES];
+        let network = [NETWORK_RECEIVED_BYTES, NETWORK_SENT_BYTES];
+        let totals = self.disk_bytes.iter_mut().zip(disk);
+        for (total, field) in totals.chain(self.network_bytes.iter_mut().zip(network)) {
             if let Some(change) = change(field).transpose()? {
                 let sum = total.unwrap_or(0).checked_add(change);
                 *total = Some(sum.ok_or(ReadError::Refused)?);
             }
+        }
+        if self.network_bytes != [None; 2] {
+            self.network_first = self.network_first.or(Some(second));
         }
         if let Some(change) = change(ENERGY_NJ).transpose()? {
             self.energy.add(change, row).ok_or(ReadError::Refused)?;

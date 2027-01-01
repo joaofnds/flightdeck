@@ -27,6 +27,7 @@ fn owners(used: &[(&str, f64)]) -> Vec<BoardApp> {
         processor_percent: Some(*percent),
         memory_bytes: None,
         disk_bytes: None,
+        network_bytes: None,
         watts: None,
         processes: None,
         pid: None,

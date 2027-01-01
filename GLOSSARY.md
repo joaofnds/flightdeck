@@ -105,7 +105,9 @@ design, so the share can pass 100%.
 
 **External traffic**: network bytes on any interface other than loopback, which includes
 VPN tunnels and virtual machine bridges. Traffic between processes on this Mac is not
-external.
+external. macOS counts that of the whole Mac at its interfaces and that of each process at its
+connections. An interface also carries what no process sent or received, so the Apps can add up to
+a little less than the Mac.
 
 An **open file descriptor** is a number a process uses to refer to an open file, socket
 or other resource. The same process can reuse the number after closing it.

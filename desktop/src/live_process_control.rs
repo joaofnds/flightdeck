@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 
 use super::{
     Body, Card, Detail, Inspection, LifetimeAmount, LiveDashboard, MINIMUM_REASON, SEARCHING,
-    counter_values_texts, duration, group_name, owner_name, placement_labels, placement_split,
-    process_memory, process_network, process_summary_disk, process_summary_minimum,
+    Traffic, counter_values_texts, duration, group_name, owner_name, placement_labels,
+    placement_split, process_memory, process_summary_disk, process_summary_minimum,
     process_summary_on_fastest, process_summary_power, process_summary_rate, process_summary_seen,
     process_summary_status, process_summary_time, process_summary_total,
     results::{result_color, result_row_context, result_row_use},
@@ -230,17 +230,7 @@ fn report_detail(member: &Member, detail: &Detail, cores: Option<u64>) -> Value 
                 "footprint": footprint, "footprint_bytes": held.footprint_bytes,
             })
         }),
-        "network": detail.held.as_ref().and_then(|held| held.network.as_ref()).map(|bytes| {
-            let [received, sent] = process_network(bytes);
-            json!({
-                "received": received, "sent": sent, "partial": bytes.partial,
-                "bytes": {
-                    "loopback": [bytes.loopback_rx, bytes.loopback_tx],
-                    "other": [bytes.other_rx, bytes.other_tx],
-                    "unknown": [bytes.unknown_rx, bytes.unknown_tx],
-                },
-            })
-        }),
+        "network": report_network(detail),
     });
     if let Some(transfer) = detail.held.as_ref().and_then(|held| held.transfer.as_ref()) {
         report["transfer"] = json!(transfer.reading());
@@ -253,6 +243,28 @@ fn report_detail(member: &Member, detail: &Detail, cores: Option<u64>) -> Value 
         report["descriptors"] = page.counts();
     }
     report
+}
+
+/// The traffic the card gives, beside the bytes macOS counted past this Mac as `external` and at
+/// the process's connections as `sockets`, each received and then sent.
+fn report_network(detail: &Detail) -> Option<Value> {
+    let traffic = Traffic::of(detail)?;
+    let [received, sent] = &traffic.ways;
+    let external = detail.observed.network_bytes;
+    let held = detail.held.as_ref();
+    let sockets = held.and_then(|held| held.network.as_ref()).map(|bytes| {
+        json!({
+            "loopback": [bytes.loopback_rx, bytes.loopback_tx],
+            "other": [bytes.other_rx, bytes.other_tx],
+            "unknown": [bytes.unknown_rx, bytes.unknown_tx],
+        })
+    });
+    Some(json!({
+        "received": received, "sent": sent, "within": traffic.within,
+        "counted": traffic.counted, "partial": traffic.partial,
+        "external": (external != [None; 2]).then_some(external),
+        "sockets": sockets,
+    }))
 }
 
 /// The process's executable and PID, as one line.

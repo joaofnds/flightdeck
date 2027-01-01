@@ -6,7 +6,7 @@
 mod tests;
 
 /// Each name and what it stands for. A graph gives some a shorter name than This Mac does.
-const WORDS: [(&str, &str); 20] = [
+const WORDS: [(&str, &str); 18] = [
     ("Load", LOAD),
     ("Load average", LOAD_THREE),
     ("Flightdeck recorder", RECORDER),
@@ -25,8 +25,6 @@ const WORDS: [(&str, &str); 20] = [
     ("Memory footprint", FOOTPRINT),
     ("Resident memory", RESIDENT),
     ("Free memory", FREE),
-    ("Network in", NETWORK),
-    ("Network out", NETWORK),
 ];
 
 const LOAD: &str = "The work running or waiting for a core, on average over a minute. Once it \
@@ -57,9 +55,6 @@ const RESIDENT: &str = "The memory this process has in RAM. What it shares with 
                         counts in full.";
 const FREE: &str = "Memory nothing uses yet. macOS keeps little of it, since it fills what is \
                     left with files.";
-
-const NETWORK: &str = "What macOS counted at this process's connections in this second. Some web \
-                       traffic can be missing.";
 
 const SENSOR_PROCESSOR: &str = "A sensor on the processor. macOS names it only by these four \
                                 characters.";

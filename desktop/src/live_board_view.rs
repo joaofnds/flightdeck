@@ -38,6 +38,8 @@ use crate::live_plot::{Look, Shown};
 use crate::live_projection::BOARD_PANELS_MAX;
 use crate::live_purpose::view::Explained;
 use crate::live_simple::Part;
+use crate::live_simple::flow::NOT_RECORDED;
+use crate::live_split_recorded::SplitRecorded;
 use crate::live_words::words;
 use crate::time_range::Range;
 
@@ -674,13 +676,19 @@ impl LiveDashboard {
             .board_kept(&panel.id)
             .filter(|_| !awaits && !self.board_unread(panel));
         let split = self.board_graphs().split(&panel.id);
-        let unsplit = split.filter(|_| !awaits && whole_alone(panel));
-        let unsplit = unsplit.map(|split| not_recorded(split.by).to_owned());
+        let recorded = split.filter(|_| !awaits && matches!(keyed, Keyed::Stacked(_)));
+        let recorded = recorded.map(|split| (split.by, SplitRecorded::of(panel)));
+        let unsplit = matches!(recorded, Some((_, SplitRecorded::Nothing)));
+        let note = recorded.and_then(|(by, recorded)| split_recorded(by, recorded));
+        // A mean over a time without the Apps has most of what they did in the layer of no App.
+        let unrecorded =
+            matches!(recorded, Some((_, SplitRecorded::Since(_)))) && self.board_averages();
+        let unrecorded = panel.rest_layer().filter(|_| unrecorded);
         let named = match keyed {
             // Dashes beside the names would say that nothing was read of them.
             _ if awaits => Vec::new(),
             // The plot draws no layer to name.
-            Keyed::Stacked(_) if unsplit.is_some() => Vec::new(),
+            Keyed::Stacked(_) if unsplit => Vec::new(),
             Keyed::Alone | Keyed::Cores => Vec::new(),
             Keyed::Stacked(_) => key_rows(panel),
             // A state has no mean over a range that names no second.
@@ -695,7 +703,11 @@ impl LiveDashboard {
             let value = row.reading(value);
             let state = line_state(panel, row.line, value);
             KeyText {
-                name: panel.lines[row.line].name.clone(),
+                name: if unrecorded == Some(row.line) {
+                    NOT_RECORDED.to_owned()
+                } else {
+                    panel.lines[row.line].name.clone()
+                },
                 color: line_color(panel, row.line, value),
                 sums: row.sums(),
                 remains: row.line >= panel.board.owners.count,
@@ -711,7 +723,7 @@ impl LiveDashboard {
             reading: self
                 .board_chart_text_reading(panel, index)
                 .filter(|_| !awaits && !goes_on),
-            kept: kept.map(Kept::beside_title).or(unsplit),
+            kept: kept.map(Kept::beside_title).or(note),
             keys: keys.collect(),
             facts: self.board_chart_text_facts(panel, awaits || goes_on),
             whole_mac: self.board_singled().is_some()
@@ -1478,23 +1490,22 @@ fn tooltip_unread(panel: &Panel, text: &str) -> Div {
         .child(text.to_owned())
 }
 
-/// Whether `panel` read the whole its layers add up to and none of its layers, as of minutes an
-/// older Flightdeck recorded, which didn't ask macOS for them.
-fn whole_alone(panel: &Panel) -> bool {
-    let Some((whole, layers)) = panel.lines.split_last() else {
-        return false;
+/// Said of a graph where the recording does not hold what `by` splits all along: that it holds
+/// none of it, or since when it does.
+fn split_recorded(by: By, recorded: SplitRecorded) -> Option<String> {
+    let named = match by {
+        By::App => "Apps",
+        By::Starter | By::Started => "What started them",
+        By::Executable => "Programs",
+        By::Process => "Processes",
     };
-    let read = |line: &crate::data::Line| line.values.iter().any(Option::is_some);
-    matches!(keyed(panel), Keyed::Stacked(_)) && read(whole) && !layers.iter().any(read)
-}
-
-/// Said of a graph where the recording holds the whole Mac's reading and none of those `by` splits.
-const fn not_recorded(by: By) -> &'static str {
-    match by {
-        By::App => "Apps not recorded",
-        By::Starter | By::Started => "What started them not recorded",
-        By::Executable => "Programs not recorded",
-        By::Process => "Processes not recorded",
+    match recorded {
+        SplitRecorded::Whole => None,
+        SplitRecorded::Nothing => Some(format!("{named} not recorded")),
+        SplitRecorded::Since(began) => {
+            let began = clock_dated(began, today_or(began), false);
+            Some(format!("{named} recorded since {began}"))
+        }
     }
 }
 

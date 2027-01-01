@@ -103,16 +103,6 @@
       "mirrored": true
     },
     {
-      "id": "board-disk-response",
-      "title": "Disk response",
-      "group": "Disk and network",
-      "help": "How long the disk took to finish a read or a write, on average.",
-      "lines": [
-        {"reading": "storage.read_mean_ms", "name": "Read"},
-        {"reading": "storage.write_mean_ms", "name": "Write"}
-      ]
-    },
-    {
       "id": "board-network-errors",
       "title": "Network errors",
       "group": "Disk and network",

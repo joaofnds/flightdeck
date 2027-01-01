@@ -1,6 +1,6 @@
 use super::{
     Band, FlowBy, Inner, NOT_RECORDED, REST, Share, bands, beside, busiest, inner, shares,
-    shares_started,
+    shares_started, unrecorded,
 };
 use crate::charts::facts::LineFacts;
 use crate::live_board::ink;
@@ -374,6 +374,22 @@ fn what_nobody_is_said_to_have_started_stands_apart() {
             ("Rest of the Mac", 1.0)
         ]
     );
+}
+
+#[test]
+fn what_no_app_is_recorded_for_is_not_the_rest_of_the_mac() {
+    // Goal: over a time that has its Apps for a part only, what they did before is not put down to
+    // macOS. Method: split such a time by App, and by who started them, which knows a part less.
+    let mut shares = shares(&chart(&[("Safari", 4.0)], 1.0, 5.0), 300.0);
+    unrecorded(&mut shares);
+    assert_eq!(
+        named(&shares),
+        [("Safari", 4.0), ("Other apps", 1.0), (NOT_RECORDED, 5.0)]
+    );
+
+    let mut started = shares_started(starters(&[("Zed", 4.0)]), (6.0, 10.0), 300.0);
+    unrecorded(&mut started);
+    assert_eq!(named(&started), [("Zed", 4.0), (NOT_RECORDED, 6.0)]);
 }
 
 #[test]

@@ -27,13 +27,14 @@ use crate::live_happened::{Happening, Line, Lines, happened, length_text};
 pub(crate) const HAPPENED_TITLE: &str = "What happened";
 
 /// The charts it looks through.
-const CHARTS: [&str; 8] = [
+const CHARTS: [&str; 9] = [
     id::CPU,
     id::DISK,
     id::FANS,
     id::GRAPHICS,
     id::MEMORY,
     id::NETWORK,
+    id::NETWORK_DIRECTIONS,
     id::STATES,
     id::TEMPERATURE,
 ];
@@ -112,6 +113,11 @@ impl LiveDashboard {
             return Some(Vec::new());
         }
 
+        Some(happened(&self.happened_lines()?, &(window.first..end)))
+    }
+
+    /// The lines of the page's graphs that things stand out in, none before each was read.
+    fn happened_lines(&self) -> Option<Lines> {
         let [
             processor,
             disk,
@@ -119,6 +125,7 @@ impl LiveDashboard {
             graphics,
             memory,
             network,
+            ways,
             states,
             heat,
         ] = CHARTS.map(|id| self.board_panel(id));
@@ -129,18 +136,23 @@ impl LiveDashboard {
         let memory = memory?;
         let memory_all = memory.board.installed.filter(|_| !alone);
         let (memory_apps, memory) = stack_lines(memory);
-        let network = network?;
+        let (network_apps, network) = stack_lines(network?);
+        // They are the whole Mac's, which says nothing of one App.
+        let ways = ways.filter(|_| !alone);
+        let way = |index| ways.map_or_else(Line::default, |ways| line(ways, index));
         let states = states?;
         let heat = heat?;
-        let lines = Lines {
+        Some(Lines {
             processor_apps,
             // The rest of one App is no rest of the Mac.
             processor: if alone { Line::default() } else { processor },
             graphics: line(graphics?, 0),
             disk_apps,
             disk,
-            received: line(network, 0),
-            sent: line(network, 1),
+            network_apps,
+            network,
+            received: way(0),
+            sent: way(1),
             memory_apps,
             memory_of: alone.then(|| memory.name.clone()),
             memory,
@@ -150,8 +162,7 @@ impl LiveDashboard {
             heat: line(heat, heat.lines.len().saturating_sub(1)),
             memory_pressure: state_line(states, StateRow::MemoryPressure),
             heat_pressure: state_line(states, StateRow::HeatPressure),
-        };
-        Some(happened(&lines, &(window.first..end)))
+        })
     }
 
     /// The module of what stood out in the range.

@@ -408,7 +408,8 @@ pub struct WholeRanged {
 #[derive(Clone, Copy, PartialEq)]
 pub struct LineRanged {
     pub mean: f64,
-    /// The highest reading of one second.
+    /// The highest reading of one second, which every state has. A span of the network that the
+    /// recording keeps no highest of counts as its mean.
     pub highest: f64,
     /// How many seconds the mean is of, each of which read the line: fewer than the range has where
     /// the Mac slept or the recorder did not run.

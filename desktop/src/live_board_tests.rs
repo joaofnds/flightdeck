@@ -15,6 +15,7 @@ fn app(name: &str, processor_percent: Option<f64>) -> BoardApp {
         processor_percent,
         memory_bytes: None,
         disk_bytes: None,
+        network_bytes: None,
         watts: None,
         processes: None,
         pid: None,
@@ -86,7 +87,7 @@ fn a_narrow_board_keeps_every_module_apart_and_inside_the_window() {
     assert_fits(px(999.0));
     let placed = modules(&shipped().modules, px(999.0));
 
-    assert_eq!(placed.len(), 20);
+    assert_eq!(placed.len(), 22);
     assert!(placed.iter().all(|(_, place)| place.columns >= 6));
 }
 

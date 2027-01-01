@@ -311,9 +311,9 @@ fn picking_a_part_in_a_short_window_moves_no_part(cx: &mut TestAppContext) {
     board.context.run_until_parked();
     let last = board.context.debug_bounds(LAST).unwrap();
 
-    board.press("simple-part:Network:–");
+    board.press("simple-part:Graphics:–");
 
-    let graph = board.context.debug_bounds("board-network-plot").unwrap();
+    let graph = board.context.debug_bounds("board-graphics-plot").unwrap();
     assert_eq!(board.context.debug_bounds(LAST).unwrap(), last);
     assert!(last.bottom() < px(HEIGHT));
     assert!(graph.bottom() < px(HEIGHT));
@@ -494,9 +494,10 @@ fn a_dashboard_without_the_split_reads_no_programs(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn every_part_draws_small_beside_the_large_chart_of_one(cx: &mut TestAppContext) {
-    // Goal: the page needs the readings of all its charts, and of the fans, which the words about
-    // the temperature tell of, and of no other, since each costs a read. Method: ask which charts
-    // it drew, then pick the temperature and ask again after one frame, before anything else runs.
+    // Goal: the page needs the readings of all its charts, of the fans, which the words about the
+    // temperature tell of, and of each way of the network, which those about it do, and of no
+    // other, since each costs a read. Method: ask which charts it drew, then pick the temperature
+    // and ask again after one frame, before anything else runs.
     let mut board = Board::open_simple(cx, "simple-drawn");
     let drawn = |board: &Board| {
         board.page.read_with(&board.context, |page, _| {
@@ -506,14 +507,14 @@ fn every_part_draws_small_beside_the_large_chart_of_one(cx: &mut TestAppContext)
     };
     let mut charts = Part::ALL.map(|part| part.chart().to_owned()).to_vec();
     charts.sort();
-    let fans = BTreeSet::from([id::FANS.to_owned()]);
-    assert_eq!(drawn(&board), (charts.clone(), fans.clone()));
+    let behind = BTreeSet::from([id::FANS, id::NETWORK_DIRECTIONS].map(str::to_owned));
+    assert_eq!(drawn(&board), (charts.clone(), behind.clone()));
 
     board.page.update(&mut board.context, |page, cx| {
         page.simple_pick(Part::Temperature, cx);
     });
 
-    assert_eq!(drawn(&board), (charts, fans));
+    assert_eq!(drawn(&board), (charts, behind));
     board.context.run_until_parked();
     board.close();
 }

@@ -16,6 +16,7 @@ fn owner(kind: KeyKind, name: &str, processor_percent: Option<f64>) -> BoardApp 
         processor_percent,
         memory_bytes: None,
         disk_bytes: None,
+        network_bytes: None,
         watts: None,
         processes: None,
         pid: None,

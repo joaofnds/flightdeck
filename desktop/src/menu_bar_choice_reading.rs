@@ -120,7 +120,7 @@ impl Reading {
         match paint {
             Paint::Apps => matches!(
                 self,
-                Self::Processor | Self::Memory | Self::Power | Self::Disk
+                Self::Processor | Self::Memory | Self::Power | Self::Disk | Self::Network
             ),
             Paint::Level => matches!(
                 self,

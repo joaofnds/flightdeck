@@ -544,6 +544,7 @@ fn board_column_word(word: &str) -> Result<BoardColumn, String> {
         "cpu" => Ok(BoardColumn::Processor),
         "memory" => Ok(BoardColumn::Memory),
         "disk" => Ok(BoardColumn::Disk),
+        "network" => Ok(BoardColumn::Network),
         "power" => Ok(BoardColumn::Power),
         "processes" => Ok(BoardColumn::Processes),
         "pid" => Ok(BoardColumn::Pid),
