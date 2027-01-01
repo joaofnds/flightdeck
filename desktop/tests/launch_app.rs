@@ -17,7 +17,7 @@ mod automation {
 
     use serde_json::json;
 
-    use super::opened::{Opened, Seen, seen, seen_once, signal, succeeded};
+    use super::opened::{Opened, Seen, logged_bytes, seen, seen_once, signal, succeeded};
 
     /// Past the ten seconds an app must have run for its end to be taken for a crash worth coming
     /// back from.
@@ -153,5 +153,21 @@ mod automation {
         seen_once("it ends", |seen| seen.pid().is_none());
         std::thread::sleep(RETURN_PASSED);
         assert_eq!(seen().listed(), &json!([]));
+    }
+
+    #[test]
+    #[ignore = "it opens an app through Launch Services; run it with just agent-check"]
+    fn an_opened_app_writes_what_it_says_to_its_log() {
+        // Goal: what the app and its recorder say can be read after the fact, though macOS
+        // discards the output of an app Launch Services starts.
+        // Method: quit an opened app, whose recorder reports as it ends, and measure the log.
+        let app = Opened::closed("log");
+        seen_once("it records", Seen::records);
+        let before = logged_bytes();
+
+        app.ask("menu-bar pick Quit Flightdeck");
+
+        seen_once("it quit", |seen| seen.listed() == &json!([]));
+        assert!(logged_bytes() > before);
     }
 }

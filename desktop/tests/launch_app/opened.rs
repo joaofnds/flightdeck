@@ -21,6 +21,9 @@ static ALONE: Mutex<()> = Mutex::new(());
 pub struct Opened {
     bundle: PathBuf,
     folder: PathBuf,
+    /// The log the app makes in the user's folder, where no earlier run had made it, which goes
+    /// with the app.
+    log_made: Option<PathBuf>,
     _alone: MutexGuard<'static, ()>,
 }
 
@@ -37,9 +40,11 @@ impl Opened {
         assert_eq!(before.listed(), &serde_json::json!([]), "{before:?}");
         let folder = scratch::directory().join(label);
         std::fs::create_dir_all(&folder).unwrap();
+        let log = log();
         let opened = Self {
             bundle,
             folder,
+            log_made: (!log.exists()).then_some(log),
             _alone: alone,
         };
 
@@ -96,6 +101,9 @@ impl Drop for Opened {
                 0
             };
             if gone == 2 {
+                if let Some(log) = &self.log_made {
+                    std::fs::remove_file(log).unwrap();
+                }
                 return;
             }
             std::thread::sleep(POLL * 5);
@@ -103,6 +111,18 @@ impl Drop for Opened {
         // A test that fails must still say why.
         assert!(std::thread::panicking(), "the app stayed: {:?}", seen());
     }
+}
+
+/// The file a test build's app writes what it says to, since macOS discards the output of an app
+/// Launch Services starts.
+fn log() -> PathBuf {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    home.join("Library/Logs/dev.flightdeck.desktop.build.log")
+}
+
+/// How many bytes the app's log holds, none where it is not there.
+pub fn logged_bytes() -> u64 {
+    std::fs::metadata(log()).map_or(0, |log| log.len())
 }
 
 /// What `flightctl --installed build` says of the test build's app.

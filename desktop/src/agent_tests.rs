@@ -940,6 +940,42 @@ fn a_log_that_passes_its_bound_while_the_agent_runs_is_emptied_at_each_interval(
     assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
 }
 
+#[test]
+fn output_macos_gave_nowhere_to_go_is_written_to_the_log() {
+    // Goal: what an app Launch Services started says of itself can be read afterwards, since
+    // macOS discards its standard output and error.
+    // Method: open the log over two descriptors that discard, and write through each.
+    let home = Home::new("opened-log");
+    let path = home.0.join("app.log");
+    let discard = || std::fs::File::options().write(true).open("/dev/null");
+    let mut discarded = [discard().unwrap(), discard().unwrap()];
+    let descriptors = [discarded[0].as_raw_fd(), discarded[1].as_raw_fd()];
+
+    let opened = super::log_open_descriptors(&path, descriptors).unwrap();
+    io::Write::write_all(&mut discarded[0], b"a").unwrap();
+    io::Write::write_all(&mut discarded[1], b"b").unwrap();
+
+    assert!(opened);
+    assert_eq!(std::fs::read(&path).unwrap(), b"ab");
+}
+
+#[test]
+fn output_that_goes_somewhere_is_left_where_it_goes() {
+    // Goal: a start from a terminal, or with its output sent to a file, keeps its output there.
+    // Method: open the log over a descriptor on a file, and write through it.
+    let home = Home::new("kept-output");
+    let path = home.0.join("app.log");
+    let kept_path = home.0.join("kept.txt");
+    let mut kept = std::fs::File::create(&kept_path).unwrap();
+
+    let opened = super::log_open_descriptors(&path, [kept.as_raw_fd()]).unwrap();
+    io::Write::write_all(&mut kept, b"a").unwrap();
+
+    assert!(!opened);
+    assert_eq!(std::fs::read(&kept_path).unwrap(), b"a");
+    assert!(!path.exists());
+}
+
 /// Writes one byte more than the log keeps to `log`.
 fn log_past_bound(log: &mut std::fs::File) {
     let bytes = vec![b'x'; usize::try_from(LOG_BYTES_MAX).unwrap() + 1];

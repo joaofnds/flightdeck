@@ -72,8 +72,9 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
         agent::Next::Agent(label) => return agent::run(options, label),
         agent::Next::InPlace => {}
     }
+    let logged = run_log();
     if options.closed {
-        return closed::run(options);
+        return closed::run(options, logged);
     }
     let control = control(options)?;
     let (installed, files) = prepare(options, std::env::var_os("HOME").as_deref())?;
@@ -90,6 +91,9 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
         application.on_reopen(background::show);
     }
     application.run(move |cx: &mut App| {
+        if logged {
+            crate::agent::log_bound_keep(cx);
+        }
         run_install(installed, cx);
         if let Err(error) = open_window(opening, cx) {
             eprintln!("Live window failed: {error}");
@@ -97,6 +101,27 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     Ok(())
+}
+
+/// Whether what a bundle's app says goes to its log, which it does where macOS gave it nowhere to
+/// go. An app that could open no log runs all the same.
+fn run_log() -> bool {
+    match run_log_open() {
+        Ok(logged) => logged,
+        Err(error) => {
+            eprintln!("Flightdeck writes no log: {error}");
+            false
+        }
+    }
+}
+
+fn run_log_open() -> Result<bool, Box<dyn std::error::Error>> {
+    let Some(bundle) = crate::agent::bundle::Bundle::main()? else {
+        return Ok(false);
+    };
+
+    let logs = crate::agent::account_home()?.join("Library/Logs");
+    Ok(crate::agent::log_open(&bundle.label, &logs)?)
 }
 
 /// Refuses what only a check of the app asks for, since the app a release ships takes no commands

@@ -3,6 +3,7 @@
 //! in docs/architecture.md.
 
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -528,6 +529,66 @@ pub const LOG_BOUND_INTERVAL: std::time::Duration = std::time::Duration::from_se
 /// The descriptors launchd opens on the agent's log: its standard output and error.
 const LOG_DESCRIPTORS: [std::ffi::c_int; 2] = [libc::STDOUT_FILENO, libc::STDERR_FILENO];
 
+/// Sends this process's standard output and error to `<label>.log` in `logs`, each only where
+/// macOS discards it, as it does for an app Launch Services starts, so a start from a terminal
+/// keeps its output there. Says whether either goes to the log now, which is bounded as at every
+/// start, so the caller keeps bounding only a log and never a file the user sent the output to.
+pub fn log_open(label: &Label, logs: &Path) -> io::Result<bool> {
+    let log = logs.join(format!("{}.log", label.as_str()));
+    if !log_open_descriptors(&log, LOG_DESCRIPTORS)? {
+        return Ok(false);
+    }
+
+    log_bound()?;
+    Ok(true)
+}
+
+/// Points each of `descriptors` that discards what is written to it at the file `log`, made where
+/// it is not there, and says whether any writes to it now.
+fn log_open_descriptors<const COUNT: usize>(
+    log: &Path,
+    descriptors: [std::ffi::c_int; COUNT],
+) -> io::Result<bool> {
+    let discard = std::fs::File::open("/dev/null")?;
+    let discard = log_status(discard.as_raw_fd())?;
+    let mut opened = false;
+    for descriptor in descriptors {
+        let status = log_status(descriptor)?;
+        let device = status.st_mode & libc::S_IFMT == libc::S_IFCHR;
+        if device && status.st_rdev == discard.st_rdev {
+            log_open_descriptor(log, descriptor)?;
+            opened = true;
+        }
+    }
+    Ok(opened)
+}
+
+/// Points `descriptor` at the file `log`, whose every write lands at its end.
+fn log_open_descriptor(log: &Path, descriptor: std::ffi::c_int) -> io::Result<()> {
+    let log = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(log)?;
+    // SAFETY: dup2 makes `descriptor` open the log's file and touches no memory.
+    if unsafe { libc::dup2(log.as_raw_fd(), descriptor) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// What the kernel says of the file `descriptor` opens.
+fn log_status(descriptor: std::ffi::c_int) -> io::Result<libc::stat> {
+    // SAFETY: fstat writes the whole record for a descriptor this process holds.
+    unsafe {
+        let mut status: libc::stat = std::mem::zeroed();
+        if libc::fstat(descriptor, &raw mut status) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(status)
+    }
+}
+
 /// Empties the agent's standard output and error where launchd opened them on a log file longer
 /// than `LOG_BYTES_MAX`.
 pub fn log_bound() -> io::Result<()> {
@@ -567,14 +628,7 @@ fn log_bound_keep_descriptors<const COUNT: usize>(
 
 /// Empties the file `descriptor` opens where it is a regular file longer than `LOG_BYTES_MAX`.
 fn log_bound_descriptor(descriptor: std::ffi::c_int) -> io::Result<()> {
-    // SAFETY: fstat writes the whole record for a descriptor this process holds.
-    let status = unsafe {
-        let mut status: libc::stat = std::mem::zeroed();
-        if libc::fstat(descriptor, &raw mut status) != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        status
-    };
+    let status = log_status(descriptor)?;
     let regular = status.st_mode & libc::S_IFMT == libc::S_IFREG;
     let length = u64::try_from(status.st_size).map_err(io::Error::other)?;
     if regular && length > LOG_BYTES_MAX {
