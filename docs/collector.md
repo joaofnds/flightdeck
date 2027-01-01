@@ -167,12 +167,22 @@ for processes whose creation and executable version still match the sweep before
 incomplete listing expires after ten seconds. A missed sweep before a later listing, for example
 across sleep, discards the listing and clears the old footprints.
 
-It reads the SMC's temperatures, fans and power last. The SMC takes about 52 ms to answer, and
+Where no `nettop` runs yet, it starts one here, so that its reports come at the same place of every
+tick to come.
+
+It reads the SMC's temperatures, fans and power after that. The SMC takes about 52 ms to answer, and
 none of its readings is a counter, so reading it late harms none of them. A rate divides a
 counter's change by the time between two ticks' clocks, so a counter read late holds work of the
 next second, and its rate reads too high in this one and too low in the next. With the SMC read
 before the processes, a program using one core read 1.35 cores and then 0.64 wherever the SMC
 stalled for 350 ms, and with it read last it read 1.00 in both.
+
+While the SMC answers, `nettop` prints what every process received and sent in the second. The
+collector takes that last. Where it has not come yet, as on a Mac whose SMC answers sooner, the tick
+waits for it until 80 ms after the events were drained, and then until the program printed nothing
+for a millisecond, so that a report counts whole. It counts only where one report came since the
+tick before, near this one and about a second after the last
+([recording-format.md](recording-format.md#external-traffic)).
 
 Every reading of the tick carries the same tick number and the clocks taken at its start, so
 readings of one second join on equality.
@@ -429,11 +439,11 @@ Each choice below names what was weighed against it and what decided it, or says
 still open.
 
 **Read the kernel directly, and start a program only for what the kernel refuses.** Every reading
-but one comes from a system call or a framework call in the collector's own process. A monitor that
+but two comes from a system call or a framework call in the collector's own process. A monitor that
 runs `ps` or `nettop` each sample pays for a new process, its startup and text parsing on every read, and
 `nettop` alone takes about 30 ms of CPU a run, and 5 seconds unless `-n` turns off its lookup of
 address names. The research found that reading the kernel is the cost and moving the data is nearly
-free (Reading the kernel is what costs CPU, not moving the data). The one reading is the memory of
+free (Reading the kernel is what costs CPU, not moving the data). The first reading is the memory of
 the processes of other users, which
 macOS gives to root alone and totals for no coalition. Without it, `fseventsd` held 47 GB on a Mac
 of 48 while Flightdeck named no program that did. A helper installed as root would read it for
@@ -446,7 +456,16 @@ child. A minute may pay for the end of a child that failed and the start of the 
 counts each wait from the listing before it, and the drift never adds up. At shutdown the collector
 stops the child and waits briefly for its CPU total. If that total is missing, it cannot report the
 listing cost or subtract it to find the builder cost. A child whose collector was killed ends
-within about a minute, when it prints a listing nobody can read. The collector otherwise starts
+within about a minute, when it prints a listing nobody can read.
+
+The second is what each process receives and sends, which one `nettop` reports every second of the
+run. Running on, it costs 2.6 to 4.5 ms of CPU a second rather than the 30 ms of a fresh one, and it
+ends at its next report once the collector is gone
+([recording-research.md](recording-research.md#what-every-process-sends-and-receives), with the
+other ways weighed). It is started anew where its reports come elsewhere in the second, as after the
+recorder moved its ticks, and where it has grown past 32 MiB, since it keeps some of every process
+that used the network. It rests for 60 ticks after a failure and where it took more than 2% of a
+core over ten. The collector otherwise starts
 only the builder of hour and day files, from the seal thread, and the marker children at a run's
 start and end.
 
@@ -700,6 +719,10 @@ which the app reads (`collector/src/files/told.rs`).
   the program that started each process.
 - `collector/src/footprints.rs` and `footprints/`: the memory of the processes macOS refuses, from
   `top`'s listing.
+- `collector/src/external_traffic.rs` and `external_traffic/`: what every process received and sent
+  on any interface but loopback, from `nettop`'s reports.
+- `collector/src/child_program.rs`: a program the collector runs beside its ticks and reads without
+  waiting.
 - `collector/src/programs/`: the executable path of each process.
 - `collector/src/identity.rs`: the identity of a process and the program it runs.
 - `collector/src/files.rs` and `files/fill.rs`: the run's program dictionary and the filling of

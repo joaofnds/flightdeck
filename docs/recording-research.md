@@ -218,7 +218,7 @@ the decision to leave new process GPU attribution unavailable.
 | 1 s | The open-file list of every process readable without root, resolving only descriptors that are new | 1.4 ms to list, the few changes to resolve | not read yet |
 | 1 s | A few SMC keys: the SoC sensor that was hottest at startup, fans, system power | 33 µs CPU a key, paced, in C | 0.09 to 0.19 for 4 keys |
 | 1 s | Bytes and operations per disk | not measured | not read yet |
-| 1 s | Network bytes per process | [Reported sockets](#c5-process-network-bytes) | Some web traffic can be missing |
+| 1 s | Network bytes per process | [Reported sockets](#c5-process-network-bytes), and [every process's external traffic](#what-every-process-sends-and-receives) | 0.15 to 0.36 for the sockets, 2.6 to 4.5 in the `nettop` that reports the traffic |
 | 10 s | The rest of the 268 SMC temperatures, on their own thread | 6 ms CPU and 52 ms wall in Go | not read yet |
 | 60 s | Battery charge and health | not measured | not read yet |
 | 60 s | Every open file and socket, resolved in full, as a keyframe | 10 to 20 ms | not read yet |
@@ -695,6 +695,73 @@ of its own says so. Without any usable count it shows dashes. Complete
 totals still require both web transfers under the right process identity and
 interval. Adding a process total to the socket counts could count traffic
 twice.
+
+#### What every process sends and receives
+
+The sockets above leave out most of what a browser loads, so no graph could say which App used the
+network. macOS counts all of it per process and prints it in `nettop`, which needs no root. The
+collector runs one for as long as it records (`collector/src/external_traffic.rs`):
+
+    /usr/bin/nettop -P -n -x -d -L 0 -s 1 -t external -J time,bytes_in,bytes_out
+
+*Measured* on 2027-01-01 on a MacBook Pro Mac17,8 (M5 Pro, macOS 27.3). Its reports came within
+0.2 ms of the time they carry and within 3.4 ms of the same place in every second for 40 s, the
+first 9 to 13 ms after its start. It held 3.3 MB and took 2.6 to 4.5 ms of CPU a second, 0.26 to
+0.45% of a core, in runs of 60 to 200 s, in which the collector's own process took 2.0 to 2.6%.
+A minute file grew by 3%, from 126,349 to 130,329 bytes, beside the installed app's file of the
+same minute.
+
+What the whole recorder took on the same Mac, in cycles as shares of
+[one core at full speed](implementation-plan.md#recording-cpu), with the histories of files and
+sockets on. The limit is 5%:
+
+| Beside | Collector | `nettop` | History worker | Together |
+|---|---|---|---|---|
+| Nothing, 60 s | 1.97% | 0.22% | 0.77% | 2.96% |
+| 1,000 process starts a second, 60 s | 2.94% | 0.22% | 0.62% | 3.77% |
+| 60 starts a second that each send a packet, 60 s | 1.66% | 1.12% | 0.63% | 3.41% |
+
+The cost of `nettop` follows the processes and sockets that use the network, and not those that start.
+Beside 900 senders a second it took 14% of a core. It never lets go of what it knows of a process that
+ended, 355 to 740 bytes each, and grew from 3.2 to 29 MB over 36,652 of them. So the collector stops
+it past 2% of a core over ten seconds and starts it anew past 32 MiB.
+
+What it says was held against transfers of a known size, each in a process of its own:
+
+| Transfer | Body, bytes | Recorded, bytes |
+|---|---|---|
+| Download over HTTP/1.1 | 5,000,000 | 5,014,281 to 5,014,342 |
+| Download over HTTP/2 | 1,272,972 | 1,283,138 to 1,283,362 |
+| Download over HTTP/3 | 1,272,972 | 1,328,818 to 1,328,853 |
+| Upload | 3,000,000 | 3,005,930 |
+
+The rest is the headers of packets, which QUIC has more of. Of 182 downloads over HTTP/2 that took
+about 60 ms each and began at any moment of a second, 181 read at least their body, and the
+collector never met the process of the other.
+
+**When the report comes decides whether it can be believed.** With the report 0.1 s before the
+tick, a download that began and ended between the two read as zero, since the second had the process
+and the report did not. So the report comes after the tick has drained the exits it noticed and
+before the second is written: 20 to 60 ms after the tick, where the drain was seen at 10 to 29 ms and
+the end of the reads at 62 to 110 ms. A tick that ends its reads sooner waits for the report, which
+comes up to 10 ms later in the second than the first one did. Where a busy Mac drains later than the report, the bytes of the
+processes that exited in the second are withheld. The collector moves its ticks for up to five
+seconds after its start, which leaves two to seven seconds near the start without the reading.
+
+Other ways to the same reading, and what each gives up:
+
+| Way | What it takes | Why it was not taken |
+|---|---|---|
+| The sockets macOS reports | 0.15 to 0.36 ms of CPU a second | Most of HTTP/2 and HTTP/3 is missing |
+| `nettop` every 10 seconds | 0.07% of a core | No second says which App, while every other graph can |
+| `nettop` only while a page shows it | Nothing while the app is closed | The recording would have gaps whenever nobody looked, which is when most questions begin |
+| A helper that runs as root | An administrator's password, and a part of Flightdeck that runs as root at all times | It reads the same counters |
+| A network extension | The user's approval in System Settings and an entitlement from Apple | Every connection of the Mac would pass it, and its cost is not measured |
+| The NetworkStatistics framework in the collector | A private framework in the recording process | It gave the same omissions as the sockets |
+
+`nettop` is part of macOS and not an interface Apple promises to keep. The collector refuses a
+report laid out another way, says so in its diagnostics and leaves the reading unknown, so a change
+in macOS costs the reading and never the recording.
 
 #### Controlled transfer and cost
 

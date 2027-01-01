@@ -20,6 +20,7 @@ use collector::collector::Collector;
 use collector::cost::{Cost, Meter, Source};
 use collector::diagnostics;
 use collector::files::{SecondFill, facts_encode_of, told};
+use collector::footprints::Footprints;
 use collector::identity::ProgramReference;
 use collector::network::Network;
 use collector::processes;
@@ -212,7 +213,7 @@ fn record_started(
         last: last_marker,
         live_at_first_scan: &live_at_first_scan,
     };
-    finish_listing(&mut collector);
+    finish_programs(&mut collector);
     acquisition.report(&mut *out, &collector, timebase, marks)?;
     out.submit();
     #[cfg(any(test, feature = "incident-probe"))]
@@ -226,12 +227,20 @@ fn record_started(
     Ok(())
 }
 
-/// Reap the listing before either report reads the children's final CPU.
-fn finish_listing(collector: &mut Collector) {
+/// Reap the listing and the program that reports external traffic before either report reads the
+/// children's final CPU.
+fn finish_programs(collector: &mut Collector) {
     if let Some(listing) = collector.footprints.as_mut() {
         if let Err(error) = listing.finish() {
             diagnostics::error(format_args!(
                 "collector: ending footprint listing failed: {error:?}"
+            ));
+        }
+    }
+    if let Some(traffic) = collector.external_traffic.as_mut() {
+        if let Err(error) = traffic.finish() {
+            diagnostics::error(format_args!(
+                "collector: ending external traffic reports failed: {error:?}"
             ));
         }
     }
@@ -250,22 +259,28 @@ struct Started {
     acquisition: Acquisition,
 }
 
+/// Starts the collector with what a run of `isolation` reads. An ordinary one keeps the journal
+/// and what every process sent and received.
 fn start_tracker(
     timebase: Timebase,
-    events: bool,
+    isolation: Isolation,
+    events: Events,
 ) -> io::Result<(
     Collector,
     Vec<i32>,
     Option<collector::tracker::stream::Blocks>,
 )> {
-    if events {
-        let (capture, blocks) = collector::tracker::stream::journal();
-        let (collector, listing) = Collector::new_with_event_stream(timebase, capture)?;
-        Ok((collector, listing, Some(blocks)))
-    } else {
+    let ordinary = matches!(isolation, Isolation::Ordinary);
+    if !ordinary && events != Events::Journal {
         let (collector, listing) = Collector::new_with_identity(timebase)?;
-        Ok((collector, listing, None))
+        return Ok((collector, listing, None));
     }
+    let (capture, blocks) = collector::tracker::stream::journal();
+    let (mut collector, listing) = Collector::new_with_event_stream(timebase, capture)?;
+    if ordinary {
+        collector.report_external_traffic();
+    }
+    Ok((collector, listing, Some(blocks)))
 }
 
 /// Opens the recording, a fresh private one where a trial flag asks or the incident
@@ -288,10 +303,8 @@ fn run_start(
     let first_marker = run_report::marker_child().map(|marker| marker.pid);
     let mut meter = Meter::default();
     let recording = Arc::new(recording);
-    let (mut collector, first_listing, blocks) = start_tracker(
-        timebase,
-        matches!(isolation, Isolation::Ordinary) || options.events == Events::Journal,
-    )?;
+    let (mut collector, first_listing, blocks) =
+        start_tracker(timebase, isolation, options.events)?;
     let live_at_first_scan = run_report::live_at_first_scan(first_listing);
     collector.read_system(&mut meter)?;
     let mut facts = vec![0; FACTS_BYTES_MAX];
@@ -513,6 +526,8 @@ struct Acquisition {
     children_start_ns: u64,
     /// The part of it that listed footprints.
     listings_start_ns: u64,
+    /// The part of it that reported external traffic, none where that is unknown.
+    traffic_start_ns: Option<u64>,
     /// A fixed run stops following at this tick's drain, before its final append.
     seconds: Option<u64>,
     /// The last tick that ran.
@@ -571,6 +586,7 @@ impl Acquisition {
             warm_up_starts: 0,
             children_start_ns: 0,
             listings_start_ns: 0,
+            traffic_start_ns: Some(0),
             seconds,
             last_tick: 0,
             part_last: None,
@@ -709,9 +725,9 @@ impl Acquisition {
         {
             collector.arm_history_burst(tick, target);
         }
-        let mut times = self.record_read(collector, timebase, tick)?;
+        let due_ns = timebase.nanoseconds(schedule.deadline(tick))?;
+        let times = self.record_read(collector, timebase, tick, due_ns)?;
         timing.read_end = (timing.now)();
-        times.wall_ns = wall_due(&times, timebase.nanoseconds(schedule.deadline(tick))?);
         #[cfg(any(test, feature = "incident-probe"))]
         if let Some(probe) = &mut self.probe {
             probe.observe(tick, collector);
@@ -822,7 +838,7 @@ impl Acquisition {
 
     fn record_append_fill(
         &mut self,
-        collector: &Collector,
+        collector: &mut Collector,
         tick: u64,
         times: &ObservationTimes,
     ) -> io::Result<()> {
@@ -838,7 +854,10 @@ impl Acquisition {
                 Ok(())
             })?;
         }
-        Ok(())
+        self.meter.measure(Source::Network, || {
+            collector.record_external_traffic(second);
+            Ok(())
+        })
     }
 
     /// Counts tick `tick`, which ran `late` and is followed by `following`, in the run's report,
@@ -861,6 +880,7 @@ impl Acquisition {
             self.warm_up_starts = run_report::warm_up_starts(collector.events());
             self.children_start_ns = processes::read_own_children_cpu_ns()?;
             self.listings_start_ns = collector.footprints_cpu_ns();
+            self.traffic_start_ns = collector.external_traffic_cpu_ns();
             let start = Mark::take(&self.meter, timebase, collector)?;
             self.whole = Some(Span::begin(start, following));
         }
@@ -884,14 +904,17 @@ impl Acquisition {
         Ok(true)
     }
 
-    /// Reads the tick, giving the clocks it was read at.
+    /// Reads the tick due at `due_ns` on the continuous clock, giving the clocks it was read at,
+    /// with the wall time it was due at.
     fn record_read(
         &mut self,
         collector: &mut Collector,
         timebase: Timebase,
         tick: u64,
+        due_ns: u64,
     ) -> io::Result<ObservationTimes> {
-        let times = collector::recording::observation_times(timebase)?;
+        let mut times = collector::recording::observation_times(timebase)?;
+        times.wall_ns = wall_due(&times, due_ns);
         // A slow sweep can straddle a transfer. Sample the sockets at the tick's
         // clock, then match their numeric owners once the process rows exist.
         if let Some(network) = &mut self.network {
@@ -909,6 +932,8 @@ impl Acquisition {
             collector.read(&mut self.meter)?;
             collector.read_footprints(timebase.nanoseconds(clock::now())?, &mut self.meter)?;
         }
+        // As late as the tick allows, since a report that comes after this is of no use to it.
+        collector.read_external_traffic(times.wall_ns, due_ns, &mut self.meter)?;
         collector.prepare_process_gpu();
         Ok(times)
     }
@@ -971,7 +996,8 @@ impl Acquisition {
         )
     }
 
-    /// Subtract the listings and the last marker from all children to find the builders' share.
+    /// Subtract the other programs and the last marker from all children to find the builders'
+    /// share.
     fn report_programs(
         &self,
         out: &mut impl io::Write,
@@ -980,21 +1006,29 @@ impl Acquisition {
         children_end_ns: u64,
         last_cpu_ns: Option<u64>,
     ) -> io::Result<()> {
-        if collector
+        let listings_settled = collector
             .footprints
             .as_ref()
-            .is_some_and(|listing| !listing.cpu_settled())
-        {
+            .is_none_or(Footprints::cpu_settled);
+        let (true, Some(traffic_start_ns), Some(traffic_end_ns)) = (
+            listings_settled,
+            self.traffic_start_ns,
+            collector.external_traffic_cpu_ns(),
+        ) else {
             return writeln!(
                 out,
-                "  builder processes and footprint listings not measured, listing CPU incomplete"
+                "  builder processes, footprint listings and external traffic reports not \
+                 measured, the CPU of one is unknown"
             );
-        }
+        };
+        assert!(traffic_end_ns >= traffic_start_ns);
+        let traffic_ns = traffic_end_ns - traffic_start_ns;
         let listings_end_ns = collector.footprints_cpu_ns();
         assert!(listings_end_ns >= self.listings_start_ns);
         let listings_ns = listings_end_ns - self.listings_start_ns;
-        // Neither the last marker child nor a listing is a builder.
-        let others_ns = last_cpu_ns.map(|marker_ns| marker_ns.saturating_add(listings_ns));
+        // Neither the last marker child nor the programs the collector reads are builders.
+        let read_ns = listings_ns.saturating_add(traffic_ns);
+        let others_ns = last_cpu_ns.map(|marker_ns| marker_ns.saturating_add(read_ns));
         match report_children_spent(self.children_start_ns, children_end_ns, others_ns)? {
             Some(children) => writeln!(
                 out,
@@ -1010,6 +1044,11 @@ impl Acquisition {
             out,
             "  footprint listings {:.2} ms of CPU a second",
             cost.ms_per_second_of(Duration::from_nanos(listings_ns))
+        )?;
+        writeln!(
+            out,
+            "  external traffic reports {:.2} ms of CPU a second",
+            cost.ms_per_second_of(Duration::from_nanos(traffic_ns))
         )
     }
 }
@@ -1234,7 +1273,7 @@ fn run_identity() -> io::Result<[u8; 16]> {
     Ok(run)
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Events {
     Inline,
     Journal,

@@ -622,7 +622,7 @@ fn the_sweep_names_the_part_that_took_the_tick() {
     for (tick, wall_ns, part) in [(1, 2_000_000_000, 0), (2, 1_000_000_000, 1)] {
         let acquired = &mut run.acquisition;
         let mut times = acquired
-            .record_read(&mut run.collector, run.timebase, tick)
+            .record_read(&mut run.collector, run.timebase, tick, u64::MAX)
             .unwrap();
         times.wall_ns = wall_ns;
         let outcome = acquired
@@ -677,7 +677,7 @@ fn a_failed_append_replaces_the_good_state_and_retries_with_the_same_sources() {
         std::fs::set_permissions(&open, PermissionsExt::from_mode(mode)).unwrap();
         let times = run
             .acquisition
-            .record_read(&mut run.collector, run.timebase, tick)
+            .record_read(&mut run.collector, run.timebase, tick, u64::MAX)
             .unwrap();
         let due = super::TickDue {
             tick,

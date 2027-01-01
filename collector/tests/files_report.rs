@@ -21,8 +21,11 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use recording_files::machine::code;
-    use recording_files::open_file::{DecodedFile, OpenFileReader};
-    use recording_files::second::{COALITION_FOOTPRINT_BYTES, FOOTPRINT_BYTES, SYSTEM_NS, USER_NS};
+    use recording_files::open_file::{DecodedFile, DecodedProcess, OpenFileReader};
+    use recording_files::second::{
+        COALITION_FOOTPRINT_BYTES, COALITION_NETWORK_SENT_BYTES, FOOTPRINT_BYTES,
+        NETWORK_SENT_BYTES, SYSTEM_NS, THREADS, USER_NS,
+    };
 
     use super::builds::{collector_beside_builder, open_file_of_an_ended_hour};
     use super::process::OwnedChild;
@@ -77,7 +80,7 @@ mod tests {
             .lines()
             .skip_while(|line| !line.starts_with("whole run, ticks "))
             .collect();
-        assert_eq!(report.len(), 7, "{errors}");
+        assert_eq!(report.len(), 8, "{errors}");
         assert!(report[0].contains(": collector CPU "), "{}", report[0]);
         // A three-second run cannot establish the budget for a minute of process events.
         assert!(!report[0].contains("budget"), "{}", report[0]);
@@ -102,7 +105,13 @@ mod tests {
             "{}",
             report[5]
         );
-        assert!(written_bytes(report[6]) > 0, "{}", report[6]);
+        // The program that reports external traffic runs from before the first tick to the end.
+        assert!(
+            program_ms(report[6], "external traffic reports") > 0.0,
+            "{}",
+            report[6]
+        );
+        assert!(written_bytes(report[7]) > 0, "{}", report[7]);
     }
 
     #[test]
@@ -135,7 +144,7 @@ mod tests {
             .lines()
             .find(|line| line.starts_with("  builder processes "))
             .unwrap();
-        assert!(builder_ms(builders) > 0.0, "{errors}");
+        assert!(program_ms(builders, "builder processes") > 0.0, "{errors}");
     }
 
     /// The ms of CPU a second the report's `line` of sources gives `source`.
@@ -148,9 +157,9 @@ mod tests {
         value.parse().unwrap()
     }
 
-    /// The ms of CPU a second the report's `line` gives its builder processes.
-    fn builder_ms(line: &str) -> f64 {
-        let value = line.strip_prefix("  builder processes ").unwrap();
+    /// The ms of CPU a second the report's `line` gives the programs it calls `name`.
+    fn program_ms(line: &str, name: &str) -> f64 {
+        let value = line.strip_prefix(&format!("  {name} ")).unwrap();
         value
             .strip_suffix(" ms of CPU a second")
             .unwrap()
@@ -231,7 +240,7 @@ mod tests {
             .lines()
             .skip_while(|line| !line.starts_with("whole run, ticks "))
             .collect();
-        assert_eq!(report.len(), 7, "{errors}");
+        assert_eq!(report.len(), 8, "{errors}");
     }
 
     #[test]
@@ -328,6 +337,61 @@ mod tests {
             .unwrap();
         assert!(kernel.usage.has(COALITION_FOOTPRINT_BYTES));
         assert!(kernel.usage.values[COALITION_FOOTPRINT_BYTES] > 1 << 20);
+    }
+
+    #[test]
+    fn a_run_records_what_every_program_sent() {
+        // Goal: a files run knows what each running process sent in a second, and each program
+        // macOS refuses the recorder.
+        // Method: record until a second holds it. A recorder moves its ticks for some seconds
+        // after its start, which can leave them away from the reports until the program that
+        // writes those is started anew.
+        let scratch = Scratch::new("files-report-external-traffic");
+        let recording = scratch.path.join("recording");
+        let mut collector = OwnedChild::spawn(
+            Command::new(COLLECTOR)
+                .arg("--files")
+                .arg(&recording)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        );
+        let began = Instant::now();
+
+        let (processes, coalitions) = loop {
+            assert!(began.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(500));
+            if open_seconds(&recording) == 0 {
+                continue;
+            }
+            let file = newest_open_file(&recording);
+            let second = file.seconds.last().unwrap();
+            let processes = &file.process_rows[indices(&second.processes)];
+            if processes
+                .iter()
+                .any(|row| row.usage.has(NETWORK_SENT_BYTES))
+            {
+                let pid =
+                    |row: &DecodedProcess| file.tables.processes[index(row.process)].identity.pid;
+                let processes: Vec<_> = processes.iter().map(|row| (pid(row), row.usage)).collect();
+                let coalitions = &file.coalition_rows[indices(&second.coalitions)];
+                break (processes, coalitions.to_vec());
+            }
+        };
+        collector.child.kill().unwrap();
+        collector.wait(Duration::from_secs(10));
+
+        // A process that exited in the second holds no threads, and can have sent more than the
+        // last report of it says. One whose pid another process had too has neither's bytes.
+        for (pid, usage) in &processes {
+            let holders = processes.iter().filter(|(other, _)| other == pid);
+            if usage.has(THREADS) && holders.count() == 1 {
+                assert!(usage.has(NETWORK_SENT_BYTES), "{pid}: {usage:?}");
+            }
+        }
+        assert!(!coalitions.is_empty());
+        for row in &coalitions {
+            assert!(row.usage.has(COALITION_NETWORK_SENT_BYTES), "{row:?}");
+        }
     }
 
     /// The open file of `recording` whose last whole second is the newest.

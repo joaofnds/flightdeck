@@ -4,9 +4,9 @@
 //!
 //! A run of the program outlasts a tick's room, so a refresh starts one and later refreshes take
 //! what it printed, and no tick waits for it.
+use crate::child_program::{self, PrintingProgram};
 use crate::identity::{IdentityObservation, ProcessCreation, UsageAvailability};
 use crate::push_without_growing;
-use crate::recording::child::Finished;
 
 mod listing;
 mod native;
@@ -14,7 +14,7 @@ mod native;
 mod tests;
 
 pub struct Footprints {
-    program: Box<dyn ListingProgram>,
+    program: Box<dyn PrintingProgram>,
     run: Run,
     /// Earliest start of the current snapshot, on the continuous clock.
     started_ns: Option<u64>,
@@ -56,11 +56,7 @@ struct Footprint {
 /// Every failure keeps its native status, so reporting one allocates nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
-    Open(Option<i32>),
-    Start(i32),
-    Read(Option<i32>),
-    Wait(Option<i32>),
-    Stop(Option<i32>),
+    Program(child_program::Error),
     /// The status the program ended with.
     Ended(i32),
     TimedOut,
@@ -70,16 +66,10 @@ pub enum Error {
     TimeReversed,
 }
 
-/// A program that prints one process listing after another until it is stopped.
-pub trait ListingProgram {
-    fn start(&mut self) -> Result<i32, Error>;
-    /// How the program finished, none while it runs.
-    fn ended(&mut self) -> Result<Option<Finished>, Error>;
-    /// Moves what the program printed since the last call into `room`, giving its length, zero
-    /// where there is nothing more yet.
-    fn read(&mut self, room: &mut [u8]) -> Result<usize, Error>;
-    /// Tells the program to stop, without waiting for it.
-    fn stop(&mut self) -> Result<(), Error>;
+impl From<child_program::Error> for Error {
+    fn from(error: child_program::Error) -> Self {
+        Self::Program(error)
+    }
 }
 
 /// Top sleeps this long between snapshots, which `native::ARGUMENTS` gives it in seconds. It is
@@ -106,14 +96,11 @@ impl Footprints {
     /// Opens the program's pipe and takes room for the listing of `process_limit` processes once,
     /// here.
     pub fn open(process_limit: usize) -> Result<Self, Error> {
-        Ok(Self::from_program(
-            Box::new(native::Top::open()?),
-            process_limit,
-        ))
+        Ok(Self::from_program(Box::new(native::open()?), process_limit))
     }
 
     #[must_use]
-    pub fn from_program(program: Box<dyn ListingProgram>, process_limit: usize) -> Self {
+    pub fn from_program(program: Box<dyn PrintingProgram>, process_limit: usize) -> Self {
         assert!(process_limit > 0);
 
         Self {
@@ -145,7 +132,7 @@ impl Footprints {
         if let Err(error) = refreshed {
             self.held.clear();
             self.failed = Some(error);
-            if matches!(error, Error::Wait(_)) {
+            if matches!(error, Error::Program(child_program::Error::Wait(_))) {
                 self.run = Run::Ended;
             } else if matches!(self.run, Run::Listing(_) | Run::Between(_)) {
                 self.run = Run::Stopping;
@@ -179,12 +166,12 @@ impl Footprints {
         }
         self.program.stop()?;
         self.run = Run::Stopping;
-        for _ in 0..native::DROP_WAITS_MAX {
+        for _ in 0..child_program::DROP_WAITS_MAX {
             self.refresh_stopping()?;
             if self.run == Run::Ended {
                 return Ok(());
             }
-            std::thread::sleep(native::DROP_WAIT);
+            std::thread::sleep(child_program::DROP_WAIT);
         }
         Err(Error::TimedOut)
     }
@@ -298,7 +285,7 @@ impl Footprints {
         if self.asked.is_empty() {
             self.held.clear();
             self.run = Run::Stopping;
-            return self.program.stop();
+            return Ok(self.program.stop()?);
         }
         let started_ns = started_ns
             .checked_add(READ_INTERVAL_NS)

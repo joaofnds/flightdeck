@@ -2,6 +2,7 @@ pub mod battery;
 #[cfg(any(test, feature = "incident-probe"))]
 pub mod benchmark;
 pub mod between;
+pub mod child_program;
 pub mod clock;
 pub mod clock_states;
 pub mod coalitions;
@@ -11,6 +12,7 @@ pub mod cost;
 pub mod descriptors;
 pub mod diagnostics;
 pub mod disks;
+pub mod external_traffic;
 pub mod files;
 mod fnv;
 pub mod footprints;

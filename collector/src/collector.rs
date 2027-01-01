@@ -10,6 +10,7 @@ use crate::coalitions::programs::CoalitionPrograms;
 use crate::coalitions::{self, Coalitions};
 use crate::cost::{Meter, Snapshot, Source};
 use crate::disks::Disks;
+use crate::external_traffic::{self, ExternalTraffic};
 use crate::files::{FilesDictionary, SecondFill};
 use crate::footprints::Footprints;
 use crate::identity::ProgramReference;
@@ -47,6 +48,8 @@ pub struct Collector {
     pub disks: Option<Disks>,
     /// `None` where the program that lists footprints could not be set up.
     pub footprints: Option<Footprints>,
+    /// `None` until `report_external_traffic`, and where its program could not be set up.
+    pub external_traffic: Option<ExternalTraffic>,
     pub system: System,
     /// Unavailable GPU times, aligned with each process `identities` observed.
     pub process_gpu_ns: Vec<Option<u64>>,
@@ -62,6 +65,8 @@ pub struct Collector {
     /// What the tracker counted in the last tick.
     counts_tick: Counts,
     read_times: ReadTimes,
+    /// The continuous clock as the last tick drained its events.
+    drained_at: u64,
     interval: Option<stream::Interval>,
     sample_timer: Option<SampleTimer>,
     stream_sweep: Vec<(i32, u64)>,
@@ -240,6 +245,7 @@ impl Collector {
             battery: sources.battery,
             disks: sources.disks,
             footprints: sources.footprints,
+            external_traffic: None,
             system: sources.system,
             process_gpu_ns: Vec::with_capacity(limits.process_limit),
             processes: Sweep::new(limits.process_limit),
@@ -256,6 +262,7 @@ impl Collector {
             counts_previous: Counts::default(),
             counts_tick: Counts::default(),
             read_times: ReadTimes::default(),
+            drained_at: 0,
             interval: None,
             cpu_limit,
             process_limit: limits.process_limit,
@@ -525,6 +532,63 @@ impl Collector {
         Ok(())
     }
 
+    /// Has the ticks to come read what each process receives and sends, which takes a program that
+    /// runs for as long as they do. Takes what that needs once, here.
+    pub fn report_external_traffic(&mut self) {
+        match ExternalTraffic::open(self.process_limit) {
+            Ok(traffic) => self.external_traffic = Some(traffic),
+            Err(error) => crate::diagnostics::error(format_args!(
+                "collector: external traffic setup failed: {error:?}"
+            )),
+        }
+    }
+
+    /// Takes in the external traffic reported for the tick due at `due_ns` on the continuous clock
+    /// and at `due_wall_ns` on the wall's. It follows `read`, which drains the tick's exits.
+    pub fn read_external_traffic(
+        &mut self,
+        due_wall_ns: u64,
+        due_ns: u64,
+        meter: &mut Meter,
+    ) -> io::Result<()> {
+        let since_due_ns = |ticks| -> io::Result<u64> {
+            Ok(self.timebase.nanoseconds(ticks)?.saturating_sub(due_ns))
+        };
+        let drained_ns = since_due_ns(self.drained_at)?;
+        let read_ns = since_due_ns(crate::clock::now())?;
+        let pid = (self.external_traffic.as_ref()).and_then(ExternalTraffic::pid);
+        let mut swept = self.processes.readings.iter();
+        let used = pid.and_then(|pid| swept.find(|process| process.pid == pid));
+        let at = external_traffic::ReadAt {
+            wall_ns: due_wall_ns,
+            drained_ns,
+            read_ns,
+            used: used.map(|process| process.usage),
+        };
+        measure_external_traffic(&mut self.external_traffic, meter, |traffic| {
+            traffic.read(&at)
+        })
+    }
+
+    /// Gives the processes of `second`, which holds the last tick's rows, what each received and
+    /// sent in it, and the coalitions what the processes macOS refuses did.
+    pub fn record_external_traffic(&mut self, second: &mut Second) {
+        if let Some(traffic) = &mut self.external_traffic {
+            traffic.record(second, |coalition| {
+                let refused = self.coalition_programs.refused_of(coalition);
+                refused.map(|(pid, _creation)| pid)
+            });
+        }
+    }
+
+    /// The CPU time of the runs that reported external traffic, which this process's children's
+    /// time holds, none where one of them was lost.
+    #[must_use]
+    pub fn external_traffic_cpu_ns(&self) -> Option<u64> {
+        let traffic = self.external_traffic.as_ref();
+        traffic.map_or(Some(0), ExternalTraffic::cpu_ns)
+    }
+
     /// The CPU time of the runs that listed footprints, which this process's children's time holds.
     #[must_use]
     pub fn footprints_cpu_ns(&self) -> u64 {
@@ -609,6 +673,10 @@ impl Collector {
             (self.coalitions).read(self.coalition_programs.coalitions_refused())
         })?;
         self.read_times.tracker_wait = self.follower.wait;
+        if (self.external_traffic.as_ref()).is_some_and(ExternalTraffic::start_due) {
+            std::thread::sleep(external_traffic::START_DELAY);
+            measure_external_traffic(&mut self.external_traffic, meter, ExternalTraffic::start)?;
+        }
         let smc_start = crate::clock::now();
         self.read_times.coalitions = smc_start - coalitions_start;
         if let Some(smc) = &mut self.smc {
@@ -654,6 +722,7 @@ impl Collector {
                     children: crate::benchmark::children_at_cut(self.footprints.as_ref())?,
                 });
             }
+            self.drained_at = crate::clock::now();
             let drained = tracking.tracker.drain_observations();
             assert!(drained.len() <= self.events.capacity());
             assert!(drained.len() <= self.event_identities.capacity());
@@ -843,6 +912,29 @@ fn event_buffers(
     } else {
         Ok((Rows::with_capacity(capacity), Rows::with_capacity(capacity)))
     }
+}
+
+/// Does `step` with the program that reports external traffic, and tells its failure where it is
+/// not the one before.
+fn measure_external_traffic(
+    traffic: &mut Option<ExternalTraffic>,
+    meter: &mut Meter,
+    step: impl FnOnce(&mut ExternalTraffic) -> Result<(), external_traffic::Error>,
+) -> io::Result<()> {
+    let Some(traffic) = traffic else {
+        return Ok(());
+    };
+    meter.measure(Source::Network, || {
+        let failed_before = traffic.failed();
+        if let Err(error) = step(traffic) {
+            if failed_before != Some(error) {
+                crate::diagnostics::error(format_args!(
+                    "collector: external traffic unavailable: {error:?}"
+                ));
+            }
+        }
+        Ok(())
+    })
 }
 
 fn new_battery() -> Option<Battery> {

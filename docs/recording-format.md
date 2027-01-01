@@ -323,15 +323,24 @@ root, so the collector runs the `nettop` macOS comes with, which reports once a 
 process received and sent on any interface but loopback since its report before
 (`collector/src/external_traffic.rs`). Each report comes some 30 ms into a tick, once the tick has
 drained the exits it noticed and before the second is written, so what a process moved in the
-second before it exited counts too. A second takes its bytes only from a report that came within
-200 ms of its tick, where the tick before had one too. In any other second they have no baseline
-for anybody, as in a run's first few seconds. *Measured* on 2027-01-01 on an M5 Pro, in known
-seconds every one of 181 downloads of 1,272,972 bytes, each about 60 ms long, read as that or up to
-1% more, which is the headers the count includes, and so did downloads over HTTP/1.1, HTTP/2 and
-HTTP/3 and uploads. A process the report does not name moved nothing. The program names a process
-by its pid alone, so two processes that had one pid in a second both withhold their bytes. A
-coalition that keeps a row holds the sum of what its processes that macOS refused the collector
-moved. The bytes of a process in a file of 0.8.31 and before are not read.
+second before it exited counts too. A process that started after the tick listed them has its first
+row in the next second, which takes what the report says of it too. A tick waits up to 80 ms after
+that drain for a report that is late, as on a Mac whose other readings take little time. A second
+takes its bytes only from a report that came within 200 ms of its tick and 900 to 1,100 ms after the
+one before. In any other second they have no baseline for anybody, as in a run's first few seconds.
+*Measured* on 2027-01-01 on an M5 Pro, in known seconds every one of 181 downloads of 1,272,972
+bytes, each about 60 ms long, read as that or up to 1% more, which is the headers the count includes,
+and so did downloads over HTTP/1.1, HTTP/2 and HTTP/3 and uploads. A process the report does not name
+moved nothing. The program names a process by its pid alone, so two processes that had one pid in a
+second both withhold their bytes. A coalition that keeps a row holds the sum of what its processes
+that macOS refused the collector moved, and a row of one of those, as at its exit, withholds them as
+refused. A count over 64 GiB in a second is the program's error and is withheld as an overflow. The
+bytes of a process in a file of 0.8.33 and before are not read.
+
+The program's own cost has two limits. It keeps up to 740 bytes of every process that ever used the
+network, so it is started anew past 32 MiB, which takes some 40,000 of them and leaves two or three
+seconds unknown. Past 2% of a core over ten seconds, which takes some hundred programs a second that
+each start and use the network, it is stopped and the traffic is unknown for the minute after.
 
 **Per-process GPU time is not recorded.** The GPU driver names each client only by a process ID,
 which cannot say which process created it after the ID is reused, so the collector keeps it

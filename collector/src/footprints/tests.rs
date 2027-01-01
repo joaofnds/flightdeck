@@ -1,10 +1,10 @@
-use std::cell::RefCell;
-use std::collections::VecDeque;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::*;
 use crate::allocator_count::allocator_calls_in;
+use crate::child_program::Error as Failure;
+use crate::child_program::fake::{FakeProgram, RUN_CPU_NS};
+use crate::child_program::tests::{ENDED_BY_SIGPIPE, status_once_unread};
 use crate::identity::{IdentityUnavailable, ProcessIdentity};
 
 const PROCESS_LIMIT: usize = 6;
@@ -21,86 +21,15 @@ PhysMem: 46G used (5198M wired, 1971M compressor), 1306M unused.
 PID    MEM TIME
 ";
 
-/// A program that prints what a test gives it, one entry a run, a few bytes at a read.
-#[derive(Default)]
-struct FakeProgram {
-    /// What each run to come prints and how it ends.
-    runs: VecDeque<FakeRun>,
-    running: Option<FakeRun>,
-    /// What the pipe still holds.
-    printed: VecDeque<u8>,
-    starts: u32,
-    stops: u32,
-    wait_error: Option<Error>,
-}
-
-struct FakeRun {
-    output: String,
-    /// The status it ends with, none for one that ends only when stopped.
-    status: Option<i32>,
-}
-
-/// The CPU time each run takes.
-const RUN_CPU_NS: u64 = 500_000_000;
-
-#[derive(Clone, Default)]
-struct Shared(Rc<RefCell<FakeProgram>>);
-
-impl ListingProgram for Shared {
-    fn start(&mut self) -> Result<i32, Error> {
-        let mut program = self.0.borrow_mut();
-        assert!(program.running.is_none());
-        let run = program.runs.pop_front().ok_or(Error::Start(2))?;
-        program.printed.extend(run.output.bytes());
-        program.starts += 1;
-        program.running = Some(run);
-        Ok(3)
-    }
-
-    fn ended(&mut self) -> Result<Option<Finished>, Error> {
-        let mut program = self.0.borrow_mut();
-        if let Some(error) = program.wait_error.take() {
-            program.running = None;
-            return Err(error);
-        }
-        let status = program.running.as_ref().and_then(|run| run.status);
-        if status.is_some() {
-            program.running = None;
-        }
-        Ok(status.map(|status| Finished {
-            cpu_ns: RUN_CPU_NS,
-            status,
-        }))
-    }
-
-    fn read(&mut self, room: &mut [u8]) -> Result<usize, Error> {
-        let mut program = self.0.borrow_mut();
-        let length = program.printed.len().min(room.len()).min(7);
-        for (to, from) in room.iter_mut().zip(program.printed.drain(..length)) {
-            *to = from;
-        }
-        Ok(length)
-    }
-
-    fn stop(&mut self) -> Result<(), Error> {
-        let mut program = self.0.borrow_mut();
-        program.stops += 1;
-        if let Some(run) = &mut program.running {
-            run.status = Some(9);
-        }
-        Ok(())
-    }
-}
-
 /// A Mac whose program prints the listings a test gives it.
 struct Mac {
-    program: Shared,
+    program: FakeProgram,
     footprints: Footprints,
 }
 
 impl Mac {
     fn new() -> Self {
-        let program = Shared::default();
+        let program = FakeProgram::default();
         let footprints = Footprints::from_program(Box::new(program.clone()), PROCESS_LIMIT);
         Self {
             program,
@@ -110,10 +39,7 @@ impl Mac {
 
     /// Has the program's next run print `output` and end with `status`, or never where none.
     fn prints(&self, output: &str, status: Option<i32>) {
-        self.program.0.borrow_mut().runs.push_back(FakeRun {
-            output: output.to_owned(),
-            status,
-        });
+        self.program.add_run(output, status);
     }
 
     fn lists(&self, rows: &str) {
@@ -146,14 +72,6 @@ impl Mac {
     fn footprint(&self, process: &IdentityObservation) -> Option<u64> {
         let creation = *process.creation().unwrap();
         self.footprints.of(process.pid, creation)
-    }
-
-    fn starts(&self) -> u32 {
-        self.program.0.borrow().starts
-    }
-
-    fn stops(&self) -> u32 {
-        self.program.0.borrow().stops
     }
 }
 
@@ -194,8 +112,8 @@ fn a_second_listing_updates_only_the_process_seen_before_it() {
         mac.refresh(second, &first).unwrap();
     }
     let later = [refused_as(1, 4, 1), refused(2), refused_as(3, 3, 2)];
-    mac.program.0.borrow_mut().printed.extend(
-        b"Processes: 3 total, 3 sleeping\nPID MEM TIME\n\
+    mac.program.print(
+        "Processes: 3 total, 3 sleeping\nPID MEM TIME\n\
         3 6M- 00:00.41\n2 2G+ 00:00.12\n1 9M+ 00:00.02\n",
     );
     mac.refresh(NEXT_LISTING + 1, &later).unwrap();
@@ -204,7 +122,7 @@ fn a_second_listing_updates_only_the_process_seen_before_it() {
         later.map(|p| mac.footprint(&p)),
         [None, Some(2 << 30), None]
     );
-    assert_eq!(mac.starts(), 1);
+    assert_eq!(mac.program.starts(), 1);
     assert_eq!(mac.footprints.live_ns(), 410_000_000);
     assert!(matches!(
         crate::benchmark::children_at_cut(Some(&mac.footprints)).unwrap(),
@@ -227,13 +145,10 @@ fn a_truncated_update_expires_and_a_new_child_can_publish() {
         mac.refresh(second, &swept).unwrap();
     }
     mac.program
-        .0
-        .borrow_mut()
-        .printed
-        .extend(b"Processes: 2 total, 2 sleeping\nPID MEM TIME\n9 2G+ 00:12.00\n3 7");
+        .print("Processes: 2 total, 2 sleeping\nPID MEM TIME\n9 2G+ 00:12.00\n3 7");
     mac.refresh(NEXT_LISTING, &swept).unwrap();
     assert_eq!(mac.footprint(&swept[0]), Some(1 << 30));
-    mac.program.0.borrow_mut().running.as_mut().unwrap().status = Some(0);
+    mac.program.end(0);
     assert_eq!(mac.refresh(NEXT_LISTING + 1, &swept), Err(Error::Layout));
     assert_eq!(mac.footprint(&swept[0]), None);
     mac.lists("9  3G\n");
@@ -250,14 +165,14 @@ fn a_delayed_sweep_cannot_claim_an_earlier_listing() {
     mac.prints(frame, None);
     mac.refresh(0, &[refused(9)]).unwrap();
     mac.refresh(1, &[refused(9)]).unwrap();
-    mac.program.0.borrow_mut().printed.extend(frame.as_bytes());
+    mac.program.print(frame);
     let replacement = refused_as(9, 99, 1);
     assert_eq!(
         mac.refresh(NEXT_LISTING + 1, &[replacement]),
         Err(Error::TimedOut)
     );
     assert_eq!(mac.footprint(&replacement), None);
-    assert_eq!(mac.stops(), 1);
+    assert_eq!(mac.program.stops(), 1);
 }
 
 #[test]
@@ -276,19 +191,16 @@ fn one_program_keeps_listing_however_far_its_listings_drift() {
             mac.refresh(second, &[process]).unwrap();
             second += 1;
         }
-        mac.program.0.borrow_mut().printed.extend(
-            format!(
-                "Processes: 2 total, 2 sleeping\nPID MEM TIME\n9 {listing}G 00:01.00\n\
-                3 7M 00:{listing:02}.00\n"
-            )
-            .bytes(),
-        );
+        mac.program.print(&format!(
+            "Processes: 2 total, 2 sleeping\nPID MEM TIME\n9 {listing}G 00:01.00\n\
+            3 7M 00:{listing:02}.00\n"
+        ));
         mac.refresh(second, &[process]).unwrap();
         second += 1;
         assert_eq!(mac.footprint(&process), Some(listing << 30));
     }
 
-    assert_eq!((mac.starts(), mac.stops()), (1, 0));
+    assert_eq!((mac.program.starts(), mac.program.stops()), (1, 0));
 }
 
 #[test]
@@ -307,18 +219,14 @@ fn a_listing_finished_when_first_looked_for_starts_the_next_wait() {
         (NEXT_LISTING, "9 2G 00:01.00\n3 7M 00:00.30\n"),
         (2 * NEXT_LISTING, "9 3G 00:01.00\n3 7M 00:00.40\n"),
     ] {
-        mac.program
-            .0
-            .borrow_mut()
-            .printed
-            .extend(format!("{header}{listed}").bytes());
+        mac.program.print(&format!("{header}{listed}"));
         for second in due..due + NEXT_LISTING {
             mac.refresh(second, &[process]).unwrap();
         }
     }
 
     assert_eq!(mac.footprint(&process), Some(3 << 30));
-    assert_eq!((mac.starts(), mac.stops()), (1, 0));
+    assert_eq!((mac.program.starts(), mac.program.stops()), (1, 0));
 }
 
 #[test]
@@ -328,12 +236,12 @@ fn a_sweep_taken_once_the_program_may_list_again_cannot_claim_its_listing() {
     // Method: find a listing unfinished at one second and finished at the next, then give its pid
     // to another process as the wait from the first of the two ends.
     let mut mac = Mac::new();
-    let listed = b"Processes: 2 total, 2 sleeping\nPID MEM TIME\n9 1G 00:01.00\n3 7M 00:00.20\n";
+    let listed = "Processes: 2 total, 2 sleeping\nPID MEM TIME\n9 1G 00:01.00\n3 7M 00:00.20\n";
     mac.prints("", None);
     for second in 0..4 {
         mac.refresh(second, &[refused(9)]).unwrap();
     }
-    mac.program.0.borrow_mut().printed.extend(listed);
+    mac.program.print(listed);
     let ended = 3 + NEXT_LISTING;
     for second in 4..ended {
         mac.refresh(second, &[refused(9)]).unwrap();
@@ -341,7 +249,7 @@ fn a_sweep_taken_once_the_program_may_list_again_cannot_claim_its_listing() {
     let successor = refused_as(9, 99, 1);
 
     mac.refresh(ended, &[successor]).unwrap();
-    mac.program.0.borrow_mut().printed.extend(listed);
+    mac.program.print(listed);
     mac.refresh(ended + 1, &[successor]).unwrap();
 
     assert_eq!(mac.footprint(&refused(9)), Some(1 << 30));
@@ -424,9 +332,9 @@ fn a_failed_wait_cannot_certify_the_cpu_of_a_listing() {
     mac.lists("9  1G\n");
     let swept = [refused(9)];
     mac.refresh(1, &swept).unwrap();
-    mac.program.0.borrow_mut().wait_error = Some(Error::Wait(Some(4)));
+    mac.program.fail_wait(Failure::Wait(Some(4)));
 
-    assert_eq!(mac.refresh(2, &swept), Err(Error::Wait(Some(4))));
+    assert_eq!(mac.refresh(2, &swept), Err(Failure::Wait(Some(4)).into()));
     assert!(crate::benchmark::children_at_cut(Some(&mac.footprints)).is_err());
 }
 
@@ -473,13 +381,13 @@ fn starts_the_program_once_a_wait_and_only_for_refused_processes() {
     mac.lists("9  2G\n");
 
     mac.refresh(0, &[answers]).unwrap();
-    let without_refused = mac.starts();
+    let without_refused = mac.program.starts();
     for second in 1..=NEXT_LISTING {
         mac.refresh(second, &[refused(9)]).unwrap();
     }
-    let first_run = (mac.starts(), mac.footprint(&refused(9)));
+    let first_run = (mac.program.starts(), mac.footprint(&refused(9)));
     mac.refresh(NEXT_LISTING + 1, &[refused(9)]).unwrap();
-    let next_run = (mac.starts(), mac.footprint(&refused(9)));
+    let next_run = (mac.program.starts(), mac.footprint(&refused(9)));
     mac.refresh(NEXT_LISTING + 2, &[refused(9)]).unwrap();
 
     assert_eq!(without_refused, 0);
@@ -516,8 +424,11 @@ fn a_lost_wait_never_supplies_the_floor_for_the_next_child() {
     mac.prints(&format!("{header}9 2G 00:01.00\n3 7M 00:00.33\n"), None);
     mac.refresh(0, &swept).unwrap();
     mac.refresh(1, &swept).unwrap();
-    mac.program.0.borrow_mut().wait_error = Some(Error::Wait(Some(ECHILD)));
-    assert_eq!(mac.refresh(2, &swept), Err(Error::Wait(Some(ECHILD))));
+    mac.program.fail_wait(Failure::Wait(Some(ECHILD)));
+    assert_eq!(
+        mac.refresh(2, &swept),
+        Err(Failure::Wait(Some(ECHILD)).into())
+    );
     assert_eq!(mac.footprints.live_ns(), 0);
     mac.refresh(NEXT_LISTING, &swept).unwrap();
     mac.refresh(NEXT_LISTING + 1, &swept).unwrap();
@@ -537,18 +448,10 @@ fn the_last_sweep_before_a_listing_can_name_a_new_process() {
     }
     let later = refused_as(9, 20, 2);
     mac.refresh(NEXT_LISTING - 1, &[later]).unwrap();
-    mac.program
-        .0
-        .borrow_mut()
-        .printed
-        .extend(format!("{header}9 4M- 00:02.00\n").bytes());
+    mac.program.print(&format!("{header}9 4M- 00:02.00\n"));
     mac.refresh(NEXT_LISTING, &[later]).unwrap();
     assert_eq!(mac.footprint(&later), None);
-    mac.program
-        .0
-        .borrow_mut()
-        .printed
-        .extend(b"3 7M 00:00.25\n");
+    mac.program.print("3 7M 00:00.25\n");
     let calls = allocator_calls_in(|| mac.refresh(NEXT_LISTING + 1, &[later]).unwrap());
     assert_eq!(calls, 0);
     assert_eq!(mac.footprint(&later), Some(4 << 20));
@@ -636,13 +539,13 @@ fn a_program_that_fails_gives_no_memory_and_runs_again_a_wait_later() {
     let missing = mac.refresh(NEXT_LISTING, &[process]);
     mac.lists("9  2G\n");
     mac.refresh(NEXT_LISTING + 1, &[process]).unwrap();
-    let too_early = mac.starts();
+    let too_early = mac.program.starts();
     mac.refresh(2 * NEXT_LISTING, &[process]).unwrap();
     mac.refresh(2 * NEXT_LISTING + 1, &[process]).unwrap();
 
     assert_eq!(ended, Err(Error::Ended(256)));
     assert_eq!(after_end, None);
-    assert_eq!(missing, Err(Error::Start(2)));
+    assert_eq!(missing, Err(Failure::Start(2).into()));
     assert_eq!(too_early, 1);
     assert_eq!(mac.footprint(&process), Some(2 << 30));
     assert_eq!(mac.footprints.failed(), None);
@@ -657,14 +560,10 @@ fn stops_a_program_that_never_ends_and_starts_the_next_on_time() {
     mac.prints(&format!("{HEADING}9  1"), None);
     mac.refresh(0, &[process]).unwrap();
     mac.refresh(9, &[process]).unwrap();
-    let before_limit = mac.stops();
+    let before_limit = mac.program.stops();
 
     let limit = mac.refresh(10, &[process]);
-    mac.program
-        .0
-        .borrow_mut()
-        .printed
-        .extend(b"2G\n8  3G\n".iter());
+    mac.program.print("2G\n8  3G\n");
     mac.refresh(11, &[process]).unwrap();
     mac.lists("9  2G\n");
     mac.refresh(NEXT_LISTING, &[process]).unwrap();
@@ -672,7 +571,7 @@ fn stops_a_program_that_never_ends_and_starts_the_next_on_time() {
 
     assert_eq!(before_limit, 0);
     assert_eq!(limit, Err(Error::TimedOut));
-    assert_eq!(mac.stops(), 1);
+    assert_eq!(mac.program.stops(), 1);
     assert_eq!(mac.footprint(&process), Some(2 << 30));
 }
 
@@ -760,13 +659,22 @@ fn dropping_a_run_under_way_leaves_no_program_behind() {
     // Goal: a collector that ends leaves no program running and none unreaped, though the program
     // runs as root.
     // Method: start it, drop it at once, and ask macOS for the pid as this process's child.
-    let mut top = native::Top::open().unwrap();
+    let mut top = native::open().unwrap();
     let pid = top.start().unwrap();
 
     drop(top);
 
     let reaped = crate::recording::child::reap_ended(pid);
     assert_eq!(reaped.unwrap_err().raw_os_error(), Some(ECHILD));
+}
+
+#[test]
+fn a_program_nobody_reads_ends_at_its_next_listing() {
+    // Goal: a collector killed before it can stop the program leaves none running for good.
+    // Method: close the pipe's only reader, and wait for the first listing to end the program.
+    let status = status_once_unread(native::open().unwrap());
+
+    assert_eq!(status, ENDED_BY_SIGPIPE);
 }
 
 /// Says a process has no child of the pid a call named.
