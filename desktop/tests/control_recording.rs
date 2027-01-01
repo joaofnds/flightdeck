@@ -148,7 +148,7 @@ mod automation {
                 Ok(())
             });
         }
-        let output = command.output().unwrap();
+        let output = trial(&mut command);
         assert!(
             output.status.success(),
             "{}",
@@ -250,12 +250,25 @@ mod automation {
         );
     }
 
+    /// What a trial printed. A trial gives up when this Mac was too busy to scan within a tick's
+    /// second, which says nothing of the histories, so run that one again and no other failure.
+    fn trial(command: &mut Command) -> Output {
+        for _ in 1..3 {
+            let output = command.output().unwrap();
+            if !String::from_utf8_lossy(&output.stderr).contains("this Mac was too busy") {
+                return output;
+            }
+        }
+
+        command.output().unwrap()
+    }
+
     fn held_descriptors_history(mode: &str) -> Value {
-        let output = Command::new(env!("CARGO_BIN_EXE_flightctl"))
-            .env_remove(scratch::RETAIN)
-            .args(["--descriptor-trial", mode, "--command", "page"])
-            .output()
-            .unwrap();
+        let output = trial(
+            Command::new(env!("CARGO_BIN_EXE_flightctl"))
+                .env_remove(scratch::RETAIN)
+                .args(["--descriptor-trial", mode, "--command", "page"]),
+        );
 
         assert!(
             output.status.success(),
@@ -635,11 +648,11 @@ mod automation {
         // Each run takes one real snapshot and opens the exited child's held process card.
         // Look for both the listener and private markers that must never reach stdout.
         for mode in ["both", "files", "network"] {
-            let output = Command::new(env!("CARGO_BIN_EXE_flightctl"))
-                .env_remove(scratch::RETAIN)
-                .args(["--descriptor-trial", mode, "--command", "page"])
-                .output()
-                .unwrap();
+            let output = trial(
+                Command::new(env!("CARGO_BIN_EXE_flightctl"))
+                    .env_remove(scratch::RETAIN)
+                    .args(["--descriptor-trial", mode, "--command", "page"]),
+            );
 
             assert!(
                 output.status.success(),

@@ -876,6 +876,9 @@ one sample, stops the trial and waits for the child to exit before opening
 its saved process card. It accepts only one `page` command and refuses to
 retain scratch data. It takes no PID or recording path.
 
+A scan counts only when it ends within a second of its tick's reading. When this
+Mac is too busy for that, the trial fails and says so, and it can be run again.
+
 Read `result.process.detail.descriptors`. A file count includes local sockets.
 A network count includes listeners. Coverage describes the whole scan.
 An off or unavailable choice has no count. No command reveals a path,

@@ -725,6 +725,15 @@ fn capture_ticks_record<const N: usize>(
     // Keep the third ordinary sample without a private observation.
     if second.tick.tick != 3 {
         trial.record(position, second);
+        // The trial drops a scan that ends over a second after its reading. Say so, since the
+        // card shows that second as it shows one whose save was lost.
+        let limit_ns = second.tick.continuous_ns.strict_add(1_000_000_000);
+        if current_time()?.continuous_ns >= limit_ns {
+            return Err(io::Error::other(format!(
+                "this Mac was too busy to scan tick {} within its second",
+                second.tick.tick
+            )));
+        }
     }
 
     let place = descriptors::place_of(position, second)
