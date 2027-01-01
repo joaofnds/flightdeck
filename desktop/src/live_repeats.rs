@@ -7,18 +7,14 @@ use std::ops::Range;
 use crate::charts::facts::{LineStretch, seconds_f32};
 use crate::charts::states::StateRow;
 use crate::live_board_format::Format;
+use crate::live_happened::usual_and_most;
 use crate::live_projection::AppKeyed;
 use crate::live_stretches::{
-    DISK_BUSY, FANS_SPUN_UP, NETWORK_BUSY, PRESSED, Rule, highest, mean, rises, stretches, summed,
+    DISK_BUSY, FANS_SPUN_UP, HALF_BUSY, NETWORK_BUSY, PRESSED, Rule, highest, mean, rises,
+    stretches, summed,
 };
 use crate::live_week::{Did, Week};
 
-/// Over half of what there is.
-const HALF_BUSY: Rule = Rule {
-    on: 50.0,
-    off: 25.0,
-    gap: 3,
-};
 /// The part of the whole processor, in percent, from which an App is told to have come back.
 pub(crate) const APP_WORKED: Rule = Rule {
     on: 5.0,
@@ -274,7 +270,7 @@ fn apps_found(week: &Week, did: Did, found: &mut Vec<AppFound>) {
         let times = stretches(reads, week.seconds(), rule).into_iter();
         let times = times.map(|seconds| {
             let work = mean(reads, &seconds).unwrap_or(0.0) * length(&seconds);
-            let said = usual_and_most(reads, &seconds, format);
+            let said = usual_and_most(reads, &seconds, format).join(", ");
             let ahead = Vec::new();
             let time = Time {
                 seconds,
@@ -341,7 +337,7 @@ fn said(kind: Kind, reads: &[LineStretch], seconds: &Range<u64>) -> String {
         Kind::MemoryPressure => return worst(reads, seconds, StateRow::MemoryPressure),
         Kind::HeatPressure => return worst(reads, seconds, StateRow::HeatPressure),
     };
-    usual_and_most(reads, seconds, format)
+    usual_and_most(reads, seconds, format).join(", ")
 }
 
 fn memory_times(week: &Week) -> Vec<Time> {
@@ -392,17 +388,6 @@ fn ahead(week: &Week, did: Did, seconds: &Range<u64>) -> Vec<Ahead> {
 
 fn length(seconds: &Range<u64>) -> f32 {
     seconds_f32(seconds.end - seconds.start)
-}
-
-/// The mean of `reads` over `seconds`, and the highest minute of a longer stretch, in words.
-fn usual_and_most(reads: &[LineStretch], seconds: &Range<u64>, format: Format) -> String {
-    let usual = format.reading(mean(reads, seconds));
-    let most = highest(reads, seconds);
-    let most = most.map_or_else(String::new, |most| format.reading(Some(most.value)));
-    if usual == most {
-        return format!("{usual} on average");
-    }
-    format!("{usual} on average, {most} in its busiest minute")
 }
 
 /// The worst state `reads` put the row `verdict` in over `seconds`, in macOS's own word.

@@ -7,8 +7,8 @@ use crate::charts::facts::{LineStretch, seconds_f32, share};
 use crate::charts::states::StateRow;
 use crate::live_board_format::Format;
 use crate::live_stretches::{
-    DISK_BUSY, FANS_SPUN_UP, NETWORK_BUSY, PRESSED, QUIET, WORKED, covered, highest, mean, rises,
-    stretches, summed, within,
+    DISK_BUSY, FANS_SPUN_UP, HALF_BUSY, NETWORK_BUSY, PRESSED, QUIET, WORKED, covered, highest,
+    mean, rises, stretches, summed, within,
 };
 
 /// A stretch that stood out.
@@ -106,6 +106,8 @@ const HIGHEST_SECONDS_MAX: u64 = 10;
 
 /// The part of what the whole Mac did from which one App is said to have done it.
 const LED_SHARE_MIN: f32 = 0.5;
+/// The part of a busy processor's time from which one App that worked hard tells of all of it.
+const WORKED_SHARE_MIN: f32 = 0.5;
 
 /// What stood out in `lines` over wall seconds `range`, the newest first.
 pub(crate) fn happened<Apps: AppReads>(
@@ -121,6 +123,12 @@ pub(crate) fn happened<Apps: AppReads>(
             seconds,
         }));
     });
+    let mut busy = stretches(&lines.processor.reads, range, HALF_BUSY);
+    busy.retain(|seconds| !happened_by_one(&happenings, seconds));
+    happenings.extend(
+        busy.into_iter()
+            .map(|seconds| processor_busy(lines, seconds)),
+    );
     for seconds in stretches(&lines.disk.reads, range, DISK_BUSY) {
         happenings.push(disk_busy(lines, seconds));
     }
@@ -143,6 +151,28 @@ pub(crate) fn happened<Apps: AppReads>(
     happenings.extend(quiet(&lines.processor.reads, range));
     happenings.sort_by_key(|happening| std::cmp::Reverse(happening.seconds.start));
     happenings
+}
+
+/// Whether one of `worked`, each the work of an App, stood for enough of `seconds` to tell of them.
+fn happened_by_one(worked: &[Happening], seconds: &Range<u64>) -> bool {
+    let all = seconds_f32(seconds.end - seconds.start);
+    worked.iter().any(|app| {
+        let first = app.seconds.start.max(seconds.start);
+        let end = app.seconds.end.min(seconds.end);
+        share(seconds_f32(end.saturating_sub(first)), all) >= WORKED_SHARE_MIN
+    })
+}
+
+/// What many Apps did together, none of which worked hard for long enough to be told alone.
+fn processor_busy<Apps: AppReads>(lines: &LinesOf<Apps>, seconds: Range<u64>) -> Happening {
+    let ahead = ahead(&lines.processor_apps, &seconds);
+    let ahead = ahead.map(|ahead| ahead_said(ahead, Format::Percent));
+    let used = usual_and_most(&lines.processor.reads, &seconds, Format::Percent);
+    Happening {
+        title: "The processor was busy".into(),
+        details: used.into_iter().chain(ahead).collect(),
+        seconds,
+    }
 }
 
 fn disk_busy<Apps: AppReads>(lines: &LinesOf<Apps>, seconds: Range<u64>) -> Happening {
@@ -382,24 +412,34 @@ fn quiet(processor: &[LineStretch], range: &Range<u64>) -> Vec<Happening> {
 }
 
 /// The mean and the highest reading of `reads` over `seconds`, in words. The highest says how long
-/// it lasted, since the graph beside it draws the mean of longer spans and may not come near it.
-/// One that is itself the mean of minutes hides how high the line went, so it is no highest.
-fn usual_and_most(reads: &[LineStretch], seconds: &Range<u64>, format: Format) -> Vec<String> {
+/// it lasted, since the graph beside it may draw the mean of longer spans and not come near it, and
+/// since one that is itself the mean of a minute hides how high the line went.
+pub(crate) fn usual_and_most(
+    reads: &[LineStretch],
+    seconds: &Range<u64>,
+    format: Format,
+) -> Vec<String> {
     let usual = format.reading(mean(reads, seconds));
     let mut said = vec![format!("{usual} on average")];
-    let Some(most) = highest(reads, seconds).filter(is_short) else {
+    let Some(most) = highest(reads, seconds) else {
         return said;
     };
     let reached = format.reading(Some(most.value));
-    if reached == usual {
-        return said;
+    if reached != usual {
+        let lasted = span_text(most.seconds.end - most.seconds.start);
+        said.push(format!("{reached} in its busiest {lasted}"));
     }
-    let lasted = match most.seconds.end - most.seconds.start {
-        1 => "second".into(),
-        several => format!("{several} seconds"),
-    };
-    said.push(format!("{reached} in its busiest {lasted}"));
     said
+}
+
+/// How long the span of one reading is, after "busiest".
+fn span_text(seconds: u64) -> String {
+    match seconds {
+        1 => "second".into(),
+        60 => "minute".into(),
+        _ if seconds.is_multiple_of(60) => format!("{} minutes", seconds / 60), // It is exact.
+        _ => format!("{seconds} seconds"),
+    }
 }
 
 /// How long `seconds` are, as short as a narrow column needs it.

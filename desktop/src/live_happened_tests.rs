@@ -149,6 +149,36 @@ fn a_mac_at_rest_is_quiet_only_for_long() {
 }
 
 #[test]
+fn a_busy_processor_is_told_where_no_app_tells_of_it_alone() {
+    // Goal: a Mac that many Apps keep busy together does not read as one where nothing happened,
+    // and one App's work is not told twice. Method: keep the processor at 60% for ten minutes, for
+    // which the biggest App takes 15%, then 40% of it for the last six of them, then for four.
+    let busy = |builder: Range<u64>| {
+        let lines = Lines {
+            processor: line("Whole Mac", during(10..20, 60.0, 10.0)),
+            processor_apps: vec![
+                line("Editor", during(10..20, 15.0, 1.0)),
+                line("Builder", during(builder, 40.0, 0.0)),
+            ],
+            ..Lines::default()
+        };
+        happened(&lines, &HOUR)
+    };
+    let whole = |ahead: &str| {
+        let detail = format!("60% on average, with {ahead}");
+        said(minutes(10..20), "The processor was busy", &detail)
+    };
+    let worked = |seconds| said(seconds, "Builder worked hard", "40% on average");
+
+    assert_eq!(busy(0..0), [whole("Editor ahead at 15%")]);
+    assert_eq!(busy(14..20), [worked(minutes(14..20))]);
+    assert_eq!(
+        busy(16..20),
+        [worked(minutes(16..20)), whole("Builder ahead at 16%")]
+    );
+}
+
+#[test]
 fn the_disk_names_an_app_only_where_it_moved_half_of_the_data() {
     // Goal: no App is blamed for what several did.
     // Method: 200 MB/s of which the biggest App moved all, then 150, then 90.
@@ -217,6 +247,40 @@ fn a_peak_of_one_second_is_said_to_be_one() {
             "210 MB/s on average, 800 MB/s in its busiest second"
         )]
     );
+}
+
+#[test]
+fn a_mean_of_minutes_says_how_many_it_is_the_mean_of() {
+    // Goal: a day, which is read in minutes or spans of them, says why a stretch stood out and
+    // never as if the line had gone no higher. Method: read a day in which an App works for an hour
+    // in spans of one minute and of ten, harder in one of them.
+    let most = |span: u64| {
+        let reads = (0..86_400 / span).map(|place| {
+            let start = FIRST + place * span;
+            let value = match place * span {
+                36_000 => 45.0,
+                34_200..37_800 => 30.0,
+                _ => 0.0,
+            };
+            LineStretch::whole(start..start + span, value)
+        });
+        let builder = Line {
+            name: "Builder".into(),
+            reads: reads.collect(),
+            highs: Vec::new(),
+        };
+        let lines = Lines {
+            processor_apps: vec![builder],
+            ..Lines::default()
+        };
+        let [told] = happened(&lines, &(FIRST..FIRST + 86_400))
+            .try_into()
+            .expect("one stretch of work");
+        told.details[1].clone()
+    };
+
+    assert_eq!(most(60), "45% in its busiest minute");
+    assert_eq!(most(600), "45% in its busiest 10 minutes");
 }
 
 #[test]

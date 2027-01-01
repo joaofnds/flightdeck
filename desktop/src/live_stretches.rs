@@ -23,6 +23,13 @@ pub(crate) const WORKED: Rule = Rule {
     off: 10.0,
     gap: 3,
 };
+/// In percent of the whole processor or of the graphics.
+pub(crate) const HALF_BUSY: Rule = Rule {
+    on: 50.0,
+    off: 25.0,
+    gap: 3,
+};
+/// In megabytes a second.
 pub(crate) const DISK_BUSY: Rule = Rule {
     on: 120.0,
     off: 60.0,
