@@ -1095,7 +1095,9 @@ mod tests {
     fn a_borrowed_dictionary_still_sees_starts_between_sources() {
         // Goal: a caller lending its dictionary for just one tick has no worker.
         // Method: leave a start pending before the interface read. With IOReport and
-        // SMC off, the recorder must have polled before it lists processes.
+        // SMC off, the recorder must have polled before it lists processes. macOS can report
+        // a child and one that another test started as one fork, and the walk then stops short
+        // of it until the next, so start another until it is found.
         let mut collector = collector_now();
         let mut dictionary = FilesDictionary::new();
         let mut child = held_child();
@@ -1112,6 +1114,9 @@ mod tests {
             ) {
                 break;
             }
+            drop(tracking);
+            let another = std::process::Command::new("/usr/bin/true").status();
+            assert!(another.unwrap().success());
         }
         collector.read_inner_events(&mut meter).unwrap();
         assert_eq!(starts_of(collector.events(), pid), 1);
