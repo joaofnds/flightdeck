@@ -612,8 +612,7 @@ fn check_periods(path: &Path, context: &str) {
             .filter(|hour| *hour / 24 == *day)
             .fold(0_u64, |bits, hour| bits | 1 << (hour % 24));
         assert_eq!(
-            present & !places,
-            0,
+            places, present,
             "day {day} file {name} holds {places:#x}, hours {present:#x}\n{context}"
         );
     }

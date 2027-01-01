@@ -13,7 +13,7 @@ use super::plan::Plan;
 use super::question::{Asked, Question};
 use super::{
     DayListing, FileDecoder, FileFacts, Gap, Losses, MINUTE_SECONDS, Minute, OpenParts, Points,
-    Reader, ReadingName, Untaken, facts_newer, hour_of, minute_seconds, of_file_facts,
+    Reader, ReadingName, Untaken, facts_newer, minute_seconds, of_file_facts,
 };
 use crate::Refusal;
 use crate::convert::{u64_from_usize, usize_from_u32};
@@ -567,11 +567,9 @@ impl Coverage {
         plan: &Plan,
         gone: &mut BTreeSet<Minute>,
     ) {
-        let let_go = self.hours_let_go(listing);
         for (minute, _) in &self.sources {
             if let Some(identity @ (wall_minute, run, _)) = read_summaries_minute(minute)
                 && self.includes(name, wall_minute)
-                && !hour_of(minute).is_some_and(|hour| let_go.contains(&hour))
                 && plan.takes_run(run)
                 && minute_seconds(wall_minute).start < plan.seconds().end
                 && minute_seconds(wall_minute).end > plan.seconds().start
@@ -582,27 +580,10 @@ impl Coverage {
         }
     }
 
-    /// The wall hours of the period that the recording let go of whole, since it holds no file as
-    /// old as their newest reading.
-    fn hours_let_go(&self, listing: &DayListing<'_>) -> BTreeSet<u64> {
-        let hours = self
-            .sources
-            .chunk_by(|(minute, _), (next, _)| hour_of(minute) == hour_of(next));
-        let old = |(source, _): &(FileName, u64)| match *source {
-            FileName::Minute { stamp, .. } => stamp < listing.oldest_stamp,
-            _ => false,
-        };
-        hours
-            .filter(|minutes| minutes.iter().all(old))
-            .filter_map(|minutes| hour_of(&minutes[0].0))
-            .collect()
-    }
-
     /// Whether the file, as `listing` holds it, stands for the minutes it was made from. A minute
     /// that is gone, let go of once its hour had its file or lost, leaves the file all there is of
     /// it. While every one of them is there, a minute changed or added since the build says more
-    /// than the file, so the read takes the minutes. A day's file stands for none of its hours once
-    /// the recording let go of one, whose readings would otherwise come back under a longer period.
+    /// than the file, so the read takes the minutes.
     fn matches(&self, name: FileName, listing: &DayListing<'_>, cutoff: u64) -> bool {
         let Some(inode) = self.inode else {
             let listed = |(name, inode): &(FileName, u64)| listing.inodes.get(name) == Some(inode);
@@ -613,9 +594,6 @@ impl Coverage {
         }
         if matches!(name, FileName::Minute { .. }) {
             return true;
-        }
-        if !self.hours_let_go(listing).is_empty() {
-            return false;
         }
         let mut current = self.current(name, listing, cutoff);
         current.all(|minute| self.sources.binary_search(&minute).is_ok())

@@ -1293,10 +1293,6 @@ struct DayListing<'a> {
     inodes: &'a BTreeMap<FileName, u64>,
     listed: &'a [FileName],
     last: bool,
-    /// The oldest stamp of the files the recording holds, and 0 where the day's file holds no hour
-    /// the recording may have let go of. The retention period deletes a file by its stamp, so it
-    /// let go of an hour whose newest reading is older, though the day's file still holds it.
-    oldest_stamp: u64,
 }
 
 impl DayListing<'_> {
@@ -1607,7 +1603,17 @@ impl Reader {
         minutes_end: u64,
         stamp_kept_min: u64,
     ) -> Result<Option<u64>, ReadError> {
-        for wall_day in self.days_held(root)? {
+        let mut days = Vec::new();
+        self.listing
+            .list(root, DAY_DIRECTORIES_MAX, |name| {
+                if let Ok(day) = day_of_date(name) {
+                    days.push(day);
+                }
+            })
+            .map_err(|error| ReadError::of(&error))?;
+        days.sort_unstable_by_key(|&day| Reverse(day));
+
+        for wall_day in days {
             self.owner.check()?;
             let day = match day_opened(root, wall_day) {
                 Ok(Some(day)) => day,
@@ -1632,20 +1638,6 @@ impl Reader {
             }
         }
         Ok(None)
-    }
-
-    /// The wall days that have a day directory in `root`, newest first.
-    fn days_held(&mut self, root: &Directory) -> Result<Vec<u64>, ReadError> {
-        let mut days = Vec::new();
-        self.listing
-            .list(root, DAY_DIRECTORIES_MAX, |name| {
-                if let Ok(day) = day_of_date(name) {
-                    days.push(day);
-                }
-            })
-            .map_err(|error| ReadError::of(&error))?;
-        days.sort_unstable_by_key(|&day| Reverse(day));
-        Ok(days)
     }
 
     /// The files the reader has opened since it was made.
@@ -2075,7 +2067,6 @@ impl Reader {
         mut listed: impl FnMut(&mut Self, &DayListing<'_>) -> Result<bool, ReadError>,
     ) -> Result<Vec<Range<u64>>, ReadError> {
         let mut refused = Vec::new();
-        let mut oldest = None;
         for wall_day in plan.days() {
             self.owner.check()?;
             let day = match day_opened(root, wall_day) {
@@ -2093,17 +2084,11 @@ impl Reader {
                 if past_bound {
                     refused.push(day_seconds(wall_day));
                 }
-                let oldest_stamp = match oldest {
-                    _ if !days_listed_hours_lacking(&names) => 0,
-                    Some(stamp) => stamp,
-                    None => *oldest.insert(self.days_listed_oldest_stamp(root)?),
-                };
                 let listing = DayListing {
                     day: &day,
                     listed: &names,
                     inodes: &inodes,
                     last: listing == DAY_LISTINGS,
-                    oldest_stamp,
                 };
                 if listed(self, &listing)? {
                     break;
@@ -2111,40 +2096,6 @@ impl Reader {
             }
         }
         Ok(refused)
-    }
-
-    /// The oldest stamp of the files the recording in `root` holds, or 0 where a day cannot be
-    /// listed whole, since an older file may be in it.
-    fn days_listed_oldest_stamp(&mut self, root: &Directory) -> Result<u64, ReadError> {
-        let mut oldest = u64::MAX;
-        for wall_day in self.days_held(root)? {
-            self.owner.check()?;
-            let day = match day_opened(root, wall_day) {
-                Ok(Some(day)) => day,
-                // Retention deleted the day since the listing, or a link stands under its name.
-                Ok(None) | Err(ReadError::Refused) => continue,
-                Err(ReadError::Unreadable(_)) => return Ok(0),
-            };
-
-            let date = date_name(wall_day);
-            let listed = self
-                .listing
-                .list(&day, self.bounds.day_entries, |name| {
-                    if let Ok(
-                        FileName::Minute { stamp, .. }
-                        | FileName::Hour { stamp, .. }
-                        | FileName::Day { stamp, .. },
-                    ) = name_parse(date.as_str(), name)
-                    {
-                        oldest = oldest.min(stamp);
-                    }
-                })
-                .map_err(|error| ReadError::of(&error))?;
-            if listed.past_bound {
-                return Ok(0);
-            }
-        }
-        Ok(oldest)
     }
 
     /// Adds to `sealed` each minute file of `listing` that `plan` takes and `sealed` does not have,
@@ -2578,24 +2529,6 @@ fn day_opened(root: &Directory, wall_day: u64) -> Result<Option<Directory>, Read
             io::ErrorKind::InvalidData => Err(ReadError::Refused),
             _ => Err(ReadError::of(&error)),
         },
-    }
-}
-
-/// Whether the file of the day whose files are `names` may hold an hour that the day has no other
-/// file of. A day left with its own file alone lost its hours another way than by the retention
-/// period, and the file is all there is of them.
-fn days_listed_hours_lacking(names: &[FileName]) -> bool {
-    let hours: BTreeSet<u64> = names.iter().filter_map(hour_of).collect();
-    let day_file = |name: &FileName| matches!(name, FileName::Day { .. });
-    (1..24).contains(&hours.len()) && names.iter().any(day_file)
-}
-
-/// The wall hour of the minute or hour file `name`.
-fn hour_of(name: &FileName) -> Option<u64> {
-    match *name {
-        FileName::Minute { wall_minute, .. } => Some(wall_minute / 60), // floors to its hour
-        FileName::Hour { wall_hour, .. } => Some(wall_hour),
-        FileName::Day { .. } | FileName::Open { .. } => None,
     }
 }
 

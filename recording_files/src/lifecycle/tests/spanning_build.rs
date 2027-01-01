@@ -86,6 +86,13 @@ impl Spanning {
     }
 }
 
+/// How many files of `kind` the recording's first day has.
+fn day_files(path: &Path, kind: &str) -> usize {
+    let mut files = names(&path.join("2026-12-01"));
+    files.retain(|name| extension(name) == kind);
+    files.len()
+}
+
 /// The names in `open/` of the files a build has not finished.
 fn temporaries(path: &Path) -> Vec<String> {
     let mut temporaries = names(&path.join("open"));
@@ -160,6 +167,79 @@ fn a_day_under_build_whose_hour_gains_a_minute_starts_again() {
 
     assert_eq!(meanwhile, None);
     assert_eq!(day_places(&path), Some(1 << 10 | 1 << 11));
+}
+
+/// A process in `path`, under a period of two days, whose day of 10:00 and 11:00 has ended and has
+/// its file on its way, held where `builds` holds it. The next pass finds 10:00 expired.
+fn first_hour_expired(path: &Path, builds: Builds) -> Spanning {
+    let mut spanning = Spanning::started(path);
+    period_set(path, 2 * 86_400);
+    spanning.day_ended();
+    spanning.hold.set(builds);
+    spanning.pass();
+    spanning.pass();
+    let half_past_ten = (MORNING + 2 * 86_400 + 1_800) * 1_000_000_000;
+    spanning
+        .mac
+        .wait((half_past_ten - spanning.mac.wall_ns) / 1_000_000_000);
+    spanning
+}
+
+#[test]
+fn a_day_under_build_whose_hour_expires_starts_again_without_it() {
+    // Goal: no day file keeps an hour that the period deleted, which a longer period would bring
+    // back (docs/recording-format.md, Retention).
+    // Method: hold a day's build until its first hour expires, and let the builds end in the pass
+    // that deletes the hour.
+    let scratch = Scratch::new("spanning-hour-expired");
+    let path = recording_path(&scratch.0);
+    let mut spanning = first_hour_expired(&path, Builds::RunOn(Period::Day));
+    assert!(spanning.process.sealer.building());
+
+    spanning.hold.set(Builds::End);
+    spanning.pass();
+
+    assert_eq!(day_places(&path), Some(1 << 11));
+}
+
+#[test]
+fn a_days_file_goes_with_the_first_of_its_hours() {
+    // Goal: as for a build, a day's file keeps no hour that the period deleted.
+    // Method: build a day's file, and pass once the day's first hour has expired.
+    let scratch = Scratch::new("spanning-day-goes");
+    let path = recording_path(&scratch.0);
+    let mut spanning = first_hour_expired(&path, Builds::End);
+    let before = (day_places(&path), day_files(&path, "hour"));
+
+    spanning.pass();
+
+    assert_eq!(before, (Some(1 << 10 | 1 << 11), 2));
+    assert_eq!((day_places(&path), day_files(&path, "hour")), (None, 1));
+}
+
+#[test]
+fn an_hour_stays_while_its_days_file_cannot_be_deleted() {
+    // Goal: a pass that cannot delete a day's file tries again at the next, which an hour deleted
+    // without it would never have it do, since the hour's file is what tells it to.
+    // Method: put a directory where a day's file was, which no unlink deletes, and pass once the
+    // day's first hour has expired. Take the directory away and pass again.
+    let scratch = Scratch::new("spanning-day-stays");
+    let path = recording_path(&scratch.0);
+    let mut spanning = first_hour_expired(&path, Builds::End);
+    let day = path.join("2026-12-01");
+    let file = names(&day)
+        .into_iter()
+        .find(|name| extension(name) == "day");
+    let file = day.join(file.unwrap());
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+
+    spanning.pass();
+    let refused = day_files(&path, "hour");
+    std::fs::remove_dir(&file).unwrap();
+    spanning.pass();
+
+    assert_eq!((refused, day_files(&path, "hour")), (2, 1));
 }
 
 #[test]

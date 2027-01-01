@@ -1,7 +1,6 @@
 //! What a chart draws of hours whose minutes the recording let go of, under a period longer than
 //! the day it keeps every second for (docs/recording-format.md, Retention).
 use std::ops::Range;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::gaps_tests::{appended_run, file_named, spans_drawn};
@@ -244,24 +243,6 @@ fn a_longer_period_brings_back_no_hour_the_shorter_one_let_go_of() {
 }
 
 #[test]
-fn a_directory_left_with_no_reading_brings_back_no_hour_let_go() {
-    // Goal: an hour the recording deleted stays off a chart of a week whatever else its directory
-    // holds.
-    // Method: let go of a day's first hour, leave the day before a directory the recorder could not
-    // empty, keep readings for a week, and read both hours.
-    let scratch = Scratch::new("let-go-directory");
-    let (path, _mac, _process) = first_hour_let_go(&scratch.0);
-    period_set(&path, 7 * DAY);
-    let before = path.join("2026-11-30");
-    std::fs::create_dir(&before).unwrap();
-    std::fs::write(before.join(".DS_Store"), b"Finder").unwrap();
-
-    let points = read(&path, Level::Hour, RANGE.start..RANGE.start + 2 * HOUR);
-
-    assert_eq!(seconds_drawn(&points), [RANGE.start + HOUR]);
-}
-
-#[test]
 fn a_clock_set_back_brings_back_no_hour_let_go() {
     // Goal: an hour the recording deleted stays off a chart of a week though the wall clock then
     // went back to before it, since the age of a reading decides what is deleted.
@@ -287,28 +268,6 @@ fn a_clock_set_back_brings_back_no_hour_let_go() {
     );
 
     assert_eq!(seconds_drawn(&points), [RANGE.start - 2 * HOUR]);
-}
-
-#[test]
-fn a_day_no_reader_can_open_leaves_the_days_after_it_readable() {
-    // Goal: a chart of a day is drawn whatever became of the days before it.
-    // Method: let go of a day's first hour, take the reader's leave to open the day before, and
-    // read the day, whose file answers, since an older reading may be in the one before.
-    let scratch = Scratch::new("let-go-closed");
-    let (path, _mac, _process) = first_hour_let_go(&scratch.0);
-    period_set(&path, 7 * DAY);
-    let before = path.join("2026-11-30");
-    std::fs::create_dir(&before).unwrap();
-    let mode = |mode| std::fs::set_permissions(&before, std::fs::Permissions::from_mode(mode));
-    let mut points = Points::new(&LINES);
-
-    mode(0o000).unwrap();
-    let range = RANGE.start..RANGE.start + 2 * HOUR;
-    let read = Reader::new().read_at(&path, range, Level::Hour, &mut points);
-    mode(0o700).unwrap();
-
-    read.unwrap();
-    assert_eq!(seconds_drawn(&points), [RANGE.start, RANGE.start + HOUR]);
 }
 
 #[test]

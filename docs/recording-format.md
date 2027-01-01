@@ -52,9 +52,8 @@ process replace all of them.
 - **Names use UTC wall time.** A minute named in local time can occur twice at a daylight saving
   change. The wall time in a name places a file on charts and in directories, and never decides
   its age.
-- **One directory a UTC day.** A range lists the files of the days it covers, and those of the
-  others only for the recording's oldest stamp, as Hours and days below says. At the ten-year
-  retention the settings allow, one directory would hold 5.3 million files.
+- **One directory a UTC day.** A range lists only the days it covers. At the ten-year retention
+  the settings allow, one directory would hold 5.3 million files.
 - **`<run>`** is 32 lowercase hexadecimal digits, **`<part>`** and **`<stamp>`** are decimal. The
   stamp is in whole seconds. An open file's name has no stamp, since it is not final.
 - **Open samples and temporary seals live in `open/`.** A rename from `open/` into a day
@@ -1026,6 +1025,12 @@ A day file exists only for an ended day: one whose wall day is before the curren
 - An hour file written for an ended day that already has a day file, such as an hour rebuilt after
   a recovered minute, deletes the day file before it is renamed in, so a crash between them leaves
   no day file without that hour, and the next seal writes it again.
+- Retention deletes a day's file before the first of its hours, and ends a build of the day under
+  way, which has that hour open. A day's file would otherwise hold the hour until the whole day
+  expired, and a period lengthened since would show it again, at the spans a day's file answers
+  alone. No chart loses by it, since a day's file whose oldest reading has expired answers
+  nothing. An hour whose day's file cannot be deleted stays with it until a later pass deletes
+  both. A start has a file written of the hours that are left.
 - No day file is written for the current day. When the wall clock goes back into a day that has a
   file, the first hour file written there deletes it, and it is written again once that day has
   ended.
@@ -1316,15 +1321,10 @@ version before it could delete the files of another magic and build them again.
   when it reports no omissions, every listed minute of it is one of its sources in name and inode,
   and the requested columns pass their checks. Where a source has no file any more, the period is
   all there is of that minute, so it stands even beside a minute it was not made from, and the
-  read takes that minute too. A day's file stands for none of its hours once the retention period
-  let go of one, even where the user keeps readings for longer since, so the read takes the hours
-  left. Otherwise a week would show hours that no shorter range can, as on 2026-12-26, when a
-  day's file held half an hour the recording had deleted. The period deletes files by their
-  stamps, so it let go of an hour where no file of the recording is as old as the hour's newest
-  reading. An hour file lost some other way from the very beginning of a recording looks the same,
-  so that hour is drawn nowhere and marked nowhere. A reader looks for the oldest stamp once in a
-  read, and only where a day with a file of its own has an hour without one. The minutes the
-  refused file names are missing only where no hour read in its place was made from them. Verify
+  read takes that minute too. So an hour that only its day's file has was lost, and the read draws
+  it from that file, since retention deletes the day's file with the first of its hours (Which days
+  get a file). A day's file whose oldest reading has expired stands for none of its hours, and the
+  minutes it names are missing only where no hour read in its place was made from them. Verify
   the tick counts and the identity of each peak before accepting the result. A failed attempt
   contributes no values or App totals. Its children can still supply them.
 - **Hours without a file.** At spans longer than a minute, the reader adds up the minutes of an hour
@@ -1865,7 +1865,8 @@ time (`recording_files/src/retention.rs`).
   over those hours. For current process recordings the [accepted exception](implementation-plan.md#r3-cleanup-exception)
   allows this delay for large cuts. It leaves the cutoff and the one-day default unchanged.
   An unreadable policy, failed unlink or ambiguous source can extend the delay further.
-- **Mixed files.** Expired ticks can remain on disk until the last contributing tick expires.
+- **Mixed files.** Expired ticks can remain on disk until the last contributing tick expires, and
+  in a day's file until the last tick of its first hour does.
   An hour that is all that is left of its minutes is read whole until its newest tick expires.
   A query that crosses the cutoff cannot use an expired peak, including on a hold. A separate
   deadline for sensitive detail must account for the physical lifetime of each file.

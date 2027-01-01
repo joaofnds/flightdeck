@@ -4,8 +4,8 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 
 use super::{
-    Build, Cleanup, Directory, FileName, Listing, Name, Notice, PassStep, Removal, Sealer, Shared,
-    name_parse, notice_push, sync_noted,
+    Build, Cleanup, Directory, FileName, HOURS_PER_DAY, Listing, Name, Notice, PassStep, Period,
+    PeriodName, Removal, Sealer, Shared, name_parse, notice_push, period_name, sync_noted,
 };
 use crate::bounds::{EVENT_PAGE_EVENTS, EVENT_PAGES_MAX};
 use crate::convert::{u64_from_usize, usize_from_u32};
@@ -19,17 +19,56 @@ impl<Builder: Build> Sealer<Builder> {
         name: &Name,
         cleanup: &mut Cleanup,
     ) -> Removal {
-        if let Ok(FileName::Minute {
-            wall_minute,
-            run,
-            part,
-            ..
-        }) = name_parse(date.as_str(), name.as_str())
-            && !self.expire_events(run, part, &open_name(wall_minute, run, part), cleanup)
-        {
+        let goes = match name_parse(date.as_str(), name.as_str()) {
+            Ok(FileName::Minute {
+                wall_minute,
+                run,
+                part,
+                ..
+            }) => self.expire_events(run, part, &open_name(wall_minute, run, part), cleanup),
+            Ok(FileName::Hour { wall_hour, .. }) => {
+                self.expire_day_file(day, wall_hour / HOURS_PER_DAY, cleanup) // floors to its day
+            }
+            _ => true,
+        };
+        if !goes {
             return Removal::Kept;
         }
         cleanup.unlink(&self.root, &self.shared, day, name, &mut self.notices)
+    }
+
+    /// Deletes the file of `wall_day` before an hour it was made from goes, since it would keep the
+    /// hour's readings past the retention period, and gives whether none is left. A build of the
+    /// day under way has the hour open, so it starts again without it.
+    fn expire_day_file(&mut self, day: &Directory, wall_day: u64, cleanup: &mut Cleanup) -> bool {
+        let building = self.building.map(|(period, name)| (period, name.start));
+        if building == Some((Period::Day, wall_day)) {
+            self.build_cancel();
+        }
+        let mut stamps = [0_u64; 8];
+        let count = match self.period_stamps(day, Period::Day, wall_day, &mut stamps) {
+            Ok(count) => count,
+            Err(error) => {
+                cleanup.deferred();
+                cleanup.remaining = cleanup.remaining.strict_add(1);
+                self.notice(Notice::Failed {
+                    step: PassStep::Delete,
+                    error: error.kind(),
+                });
+                return false;
+            }
+        };
+        let mut left = false;
+        for &stamp in &stamps[..count] {
+            let name = PeriodName {
+                start: wall_day,
+                stamp,
+            };
+            let name = period_name(Period::Day, name);
+            let removal = cleanup.unlink(&self.root, &self.shared, day, &name, &mut self.notices);
+            left |= matches!(removal, Removal::Kept);
+        }
+        !left
     }
 
     pub(super) fn expire_events(
