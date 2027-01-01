@@ -108,6 +108,25 @@ fn the_live_crosshair_stays_at_the_pointer_during_a_slide(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn the_crosshair_marks_one_time_on_charts_that_trail_the_clock_unequally(cx: &mut TestAppContext) {
+    // Goal: a peak under the pointer on a large chart is not marked beside itself on a small one,
+    // whose longer points hold it further behind the clock. Method: rest the pointer on the middle
+    // of a large chart, and read the line on it and on a small one.
+    let mut harness = InputHarness::setup_gliding(cx, "power-dashboard");
+    let driver = &mut harness.driver;
+    driver.resize_window(1320.0, 2400.0);
+    let position = driver.second_position("board-power-plot", 0.5);
+
+    driver.hover_position(position);
+
+    let behind = driver.width_behind("board-battery", "board-power");
+    assert!(behind > 0.01, "{behind}");
+    driver.assert_cursor_tracks_fraction("board-power-plot", 0.5);
+    driver.assert_cursor_tracks_fraction("board-battery-plot", 0.5 + behind);
+    harness.teardown();
+}
+
+#[gpui::test]
 fn a_board_glides_on_under_the_pointer(cx: &mut TestAppContext) {
     // Goal: a board moves the same whether or not the user points at it. Method: rest the pointer
     // on a chart, and read which second is under it as the clock passes one.
@@ -420,6 +439,16 @@ fn open_memory(cx: &mut TestAppContext, recording: std::path::PathBuf) -> InputH
 }
 
 impl InputDriver {
+    /// How much later the right edge of the chart `ahead` stands than that of `behind`, as a share
+    /// of the range both show.
+    fn width_behind(&self, behind: &str, ahead: &str) -> f32 {
+        self.view.read_with(&self.context, |page, cx| {
+            let now = cx.background_executor().now();
+            let axis = |id| page.plots.axis(id, now).unwrap();
+            1.0 - axis(ahead).fraction_at(axis(behind).right)
+        })
+    }
+
     /// Lets the pointer leave the window from the plot `selector`, as macOS reports it, and
     /// draws the next frame.
     fn leave_window(&mut self, selector: &'static str) {

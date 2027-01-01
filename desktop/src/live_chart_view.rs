@@ -11,6 +11,7 @@ use crate::charts;
 use crate::data::Panel;
 use crate::live_board_bar::clock_on_day;
 use crate::live_dashboard::LiveDashboard;
+use crate::live_plot::time::Axis;
 use crate::live_plot::{Look, Placed};
 use crate::live_projection::BOARD_PANELS_MAX;
 
@@ -22,6 +23,23 @@ pub(crate) struct ChartLook {
     pub(crate) cursor: Option<f32>,
     /// Where the second the user holds stands.
     pub(crate) held: Option<f32>,
+    axes: Option<PointedAxes>,
+}
+
+/// The time the chart under the pointer shows and the time another one does, whose right edge may
+/// stand further behind the clock.
+#[derive(Clone, Copy)]
+struct PointedAxes {
+    pointed: Axis,
+    own: Axis,
+}
+
+impl PointedAxes {
+    /// Where the time at `fraction` of the chart under the pointer stands across the other one, as
+    /// `Axis::mark_at` has it.
+    fn mark_across(self, fraction: f32) -> Option<f32> {
+        self.own.mark_at(self.pointed.time_at(fraction))
+    }
 }
 
 /// A move hits the last painted plot, even when the files have advanced its axis
@@ -87,7 +105,16 @@ impl LiveDashboard {
             index: self.chart_inspection_index(panel),
             cursor: mark(self.chart_cursor_second()),
             held: mark(self.chart_held_second()),
+            axes: self.chart_look_axes(&look.key(&panel.id), cx),
         }
+    }
+
+    fn chart_look_axes(&self, key: &str, cx: &App) -> Option<PointedAxes> {
+        let now = cx.background_executor().now();
+        Some(PointedAxes {
+            pointed: self.plots.axis(self.reading_target_source()?, now)?,
+            own: self.plots.axis(key, now)?,
+        })
     }
 
     /// The second at `position` of the window on the plot of chart `id`, which lies at `plot`, as
@@ -575,8 +602,8 @@ fn chart_hover_fraction(plot: Bounds<Pixels>, position: gpui::Point<Pixels>) -> 
 }
 
 /// The marks across a chart: the second the user holds and, while the pointer is over a chart, the
-/// one under it, where the pointer stands. The held one alone where the two are the same point, so
-/// that a chart never marks one second twice.
+/// time under it, which stands where the pointer does on that chart. The held one alone where the
+/// two are the same point, so that a chart never marks one second twice.
 fn chart_marks(
     look: ChartLook,
     hover: Option<Rc<crate::live_dashboard::ChartHover>>,
@@ -591,8 +618,13 @@ fn chart_marks(
             }
             if let Some(cursor) = look.cursor.filter(|_| look.cursor != look.held) {
                 let pointer = hover.as_ref().and_then(|hover| hover.fraction.get());
-                let mark = chart_marks_bounds(plot, pointer.unwrap_or(cursor), CURSOR_WIDTH);
-                window.paint_quad(fill(mark, charts::cursor_color()));
+                let stands = pointer
+                    .zip(look.axes)
+                    .map_or(Some(cursor), |(fraction, axes)| axes.mark_across(fraction));
+                if let Some(stands) = stands {
+                    let mark = chart_marks_bounds(plot, stands, CURSOR_WIDTH);
+                    window.paint_quad(fill(mark, charts::cursor_color()));
+                }
             }
         },
     )

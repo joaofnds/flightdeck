@@ -245,8 +245,7 @@ pub(crate) enum Pinning {
 
 pub struct ChartHover {
     pub second: u64,
-    /// The hovered plot measures the pointer before any plot paints.
-    /// Plots sliding together share its place between samples.
+    /// How far across the hovered plot the pointer is, which that plot measures before any paints.
     pub(crate) fraction: std::cell::Cell<Option<f32>>,
 }
 

@@ -49,6 +49,11 @@ impl Axis {
         (fraction >= 0.0).then(|| fraction.min(1.0))
     }
 
+    /// What the wall clock reads at `fraction` of the chart's width, in seconds.
+    pub(crate) fn time_at(self, fraction: f32) -> f64 {
+        self.left() + f64::from(fraction) * seconds_f64(self.span)
+    }
+
     /// The second at `fraction` of the chart's width, none outside the chart.
     pub(crate) fn second_at(self, fraction: f32) -> Option<u64> {
         if !(0.0..=1.0).contains(&fraction) {
@@ -56,13 +61,12 @@ impl Axis {
         }
         // The right edge belongs to the last second in view.
         let last = self.right.ceil() - 1.0;
-        let second = self.left() + f64::from(fraction) * seconds_f64(self.span);
-        second.floor().min(last).to_u64()
+        self.time_at(fraction).floor().min(last).to_u64()
     }
 
     /// How many seconds pass before the next second reaches `fraction` of the chart's width.
     pub(crate) fn until_next(self, fraction: f32) -> f64 {
-        let second = self.left() + f64::from(fraction) * seconds_f64(self.span);
+        let second = self.time_at(fraction);
         second.floor() + 1.0 - second
     }
 }
