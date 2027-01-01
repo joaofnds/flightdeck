@@ -22,7 +22,7 @@ use crate::live_board::{MODULE_PADDING, ink, names_fit, text_width};
 use crate::live_board_table::{rows_fade, scroll_keeps_wheel};
 use crate::live_controls::{Ground, Lit, NameCut};
 use crate::live_dashboard::{LaneOf, LiveDashboard, Pointed, Span, Told, days_before};
-use crate::live_happened::length_text;
+use crate::live_happened::{APP_NOT_RECORDED, length_text};
 use crate::live_icons::{Icon, icon};
 use crate::live_projection::{AppKeyed, app_name};
 use crate::live_purpose::view::Explained;
@@ -464,7 +464,7 @@ impl LiveDashboard {
         let leader = time.leader().map(|(kind, key)| app_name(*kind, key));
         let label = format!(
             "{began}, {lasted}, {}, {}",
-            leader.as_deref().unwrap_or("app not recorded"),
+            leader.as_deref().unwrap_or(APP_NOT_RECORDED),
             time.said
         );
         let who = leader.map(|leader| {

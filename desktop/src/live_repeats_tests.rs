@@ -168,13 +168,16 @@ fn a_week_nobody_recorded_has_nothing_in_it() {
 
 #[test]
 fn the_list_of_what_happened_tells_of_the_same_times() {
-    // Goal: the list and the count agree. Method: the fans and the disk of one day, told by both.
+    // Goal: the list and the count agree. Method: the fans, the disk and the graphics of one day,
+    // told by both.
     let mut made = rested(0..DAY);
     made.whole(|hour| &mut hour.fans, 0..DAY, 1_200.0);
     made.whole(|hour| &mut hour.disk, 0..DAY, 1.0);
+    made.whole(|hour| &mut hour.graphics, 0..DAY, 5.0);
     for start in [100, 300, 500] {
         made.whole(|hour| &mut hour.fans, start..start + 10, 3_000.0);
         made.whole(|hour| &mut hour.disk, start + 20..start + 25, 400.0);
+        made.whole(|hour| &mut hour.graphics, start + 30..start + 40, 90.0);
     }
     let week = made.week();
 
@@ -194,5 +197,9 @@ fn the_list_of_what_happened_tells_of_the_same_times() {
     assert_eq!(
         titled("The disk was busy"),
         when(&of(&repeats, Kind::Disk).times)
+    );
+    assert_eq!(
+        titled("The graphics were busy"),
+        when(&of(&repeats, Kind::Graphics).times)
     );
 }

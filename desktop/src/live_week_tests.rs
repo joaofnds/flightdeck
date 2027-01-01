@@ -15,6 +15,7 @@ use recording_files::second::{
 
 use super::{AppMinutes, DAY, Did, HOUR, HOUR_MINUTES, Hour, MINUTE, Minutes, Week, hours_of};
 use crate::charts::facts::LineStretch;
+use crate::live_happened::happened;
 use crate::live_projection::AppKeyed;
 use crate::live_projection::files_projection::tests::{
     appender_start, cpu_second_at, files_value, recording_path,
@@ -148,8 +149,8 @@ fn process(values: [i64; PROCESS_READINGS]) -> SecondProcess {
 }
 
 /// Four minutes from `FIRST`, whose second Steady spent on one of two cores and writing 200 MB/s,
-/// with ten seconds of critical memory and heat, whose third nobody recorded and whose last lacks
-/// ten seconds.
+/// with busy graphics and ten seconds of critical memory and heat, whose third nobody recorded and
+/// whose last lacks ten seconds.
 fn recorded(label: &str) -> std::path::PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
@@ -170,6 +171,10 @@ fn recorded(label: &str) -> std::path::PathBuf {
             .machine
             .push(files_value("thermal_pressure", 0, level));
         let busy = (60..120).contains(&tick);
+        let active_ns = if busy { 900_000_000.0 } else { 100_000_000.0 };
+        second
+            .machine
+            .push(files_value("gpu_state_active_ns", 0, active_ns));
         let mut values = [0; PROCESS_READINGS];
         values[USER_NS] = if busy { 1_000_000_000 } else { 1_000_000 };
         values[DISK_WRITTEN_BYTES] = if busy { 200_000_000 } else { 0 };
@@ -206,6 +211,22 @@ fn each_minute_says_what_the_mac_and_its_apps_read() {
     let held = week.line(|hour| &hour.processor).into_iter();
     let held: Vec<_> = held.map(|read| read.recorded).collect();
     assert_eq!(held, [60, 60, 50]);
+}
+
+#[test]
+fn a_week_tells_of_busy_graphics() {
+    // Goal: What happened says of a day what it says of an hour. Method: read the minutes of a
+    // recording whose graphics were busy for one of them.
+    let path = recorded("week-graphics");
+    let mut week = Week::default();
+
+    read(&mut week, &path, FIRST + 250);
+
+    let told = happened(&week.lines(), week.seconds());
+    let told = told
+        .iter()
+        .find(|told| told.title == "The graphics were busy");
+    assert_eq!(told.map(|told| told.seconds.clone()), Some(minutes(1..2)));
 }
 
 #[test]

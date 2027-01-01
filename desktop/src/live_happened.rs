@@ -106,6 +106,9 @@ const QUIET_SECONDS_MIN: u64 = 40 * 60;
 /// The longest reading said to be a highest.
 const HIGHEST_SECONDS_MAX: u64 = 10;
 
+/// Said of what the recording keeps of the whole Mac alone.
+pub(crate) const APP_NOT_RECORDED: &str = "app not recorded";
+
 /// The part of what the whole Mac did from which one App is said to have done it.
 const LED_SHARE_MIN: f32 = 0.5;
 
@@ -131,11 +134,7 @@ pub(crate) fn happened<Apps: AppReads>(
         happenings.push(processor_busy(lines, seconds));
     }
     for seconds in stretches(&lines.graphics.reads, range, HALF_BUSY) {
-        happenings.push(Happening {
-            title: "The graphics were busy".into(),
-            details: usual_and_most(&lines.graphics.reads, &seconds, Format::Percent),
-            seconds,
-        });
+        happenings.push(graphics_busy(&lines.graphics.reads, seconds));
     }
     for seconds in stretches(&lines.disk.reads, range, DISK_BUSY) {
         happenings.push(disk_busy(lines, seconds));
@@ -177,6 +176,16 @@ fn processor_busy<Apps: AppReads>(lines: &LinesOf<Apps>, seconds: Range<u64>) ->
     Happening {
         title: "The processor was busy".into(),
         details: used.into_iter().chain(ahead).collect(),
+        seconds,
+    }
+}
+
+fn graphics_busy(reads: &[LineStretch], seconds: Range<u64>) -> Happening {
+    let mut details = usual_and_most(reads, &seconds, Format::Percent);
+    details.push(APP_NOT_RECORDED.into());
+    Happening {
+        title: "The graphics were busy".into(),
+        details,
         seconds,
     }
 }
@@ -237,7 +246,7 @@ fn network_busy<Apps: AppReads>(
         "A large upload"
     };
     let mut details = usual_and_most(moved, &seconds, Format::Rate);
-    details.push("app not recorded".into());
+    details.push(APP_NOT_RECORDED.into());
     Happening {
         seconds,
         title: title.into(),

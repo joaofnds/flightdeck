@@ -248,6 +248,26 @@ fn a_highest_second_draws_the_second_a_summary_kept() {
     assert_eq!(tie.seconds, FIRST + 83..FIRST + 84);
 }
 
+/// The same summaries under the line of the whole Mac, which a stack draws apart from its layers.
+fn whole_over_layer(stack: bool) -> Panel {
+    let mut panel = summaries(Condense::HighestSecond, MEANS, HIGHS);
+    let mut whole = panel.lines[0].clone();
+    whole.stack = Some(false);
+    panel.lines = vec![panel.lines[0].clone(), whole].into();
+    panel.stack = Some(stack);
+    panel
+}
+
+#[test]
+fn only_over_a_stack_does_the_whole_stand_apart_from_the_lines_below_it() {
+    // Goal: a graph whose every line draws its highest second names none of them in its heading.
+    // Method: ask the same two lines stacked and each on its own.
+    let apart = |stack| whole_apart(&whole_over_layer(stack), px(TWO_SUMMARIES));
+
+    assert!(apart(true));
+    assert!(!apart(false));
+}
+
 #[test]
 fn a_busiest_stretch_of_summaries_is_the_highest_summary() {
     // Goal: over a long range a stretch is one of the readings the recording kept.

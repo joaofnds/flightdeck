@@ -239,9 +239,10 @@ fn a_busy_processor_is_told_from_where_the_work_of_one_app_ended() {
 }
 
 #[test]
-fn busy_graphics_are_told_and_no_app_is_named_for_them() {
-    // Goal: an hour of a game or a model does not read as one where nothing happened. Method: keep
-    // the graphics at 70% for five minutes, and beside it a processor that hardly works.
+fn busy_graphics_are_told_and_said_to_be_no_apps_in_particular() {
+    // Goal: an hour of a game or a model does not read as one where nothing happened, nor as the
+    // work of an App the user singled out. Method: keep the graphics at 70% for five minutes, and
+    // beside it a processor that hardly works.
     let lines = Lines {
         graphics: line("Graphics", during(5..10, 70.0, 20.0)),
         processor_apps: vec![line("Game", during(5..10, 6.0, 0.0))],
@@ -253,7 +254,7 @@ fn busy_graphics_are_told_and_no_app_is_named_for_them() {
         [said(
             minutes(5..10),
             "The graphics were busy",
-            "70% on average"
+            "70% on average, app not recorded"
         )]
     );
 }

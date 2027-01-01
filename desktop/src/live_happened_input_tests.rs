@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use gpui::TestAppContext;
 use recording_files::lifecycle::{Outcome, Recording};
-use recording_files::second::Second;
+use recording_files::second::{MachineValue, Second};
 
 use super::super::everything_tests::process;
 use super::super::recordings::two_apps;
@@ -36,21 +36,15 @@ fn worked_recording(label: &str) -> PathBuf {
     path
 }
 
-/// The four minutes from `MORNING` in whose second and third the fans spun fast, and faster in one
-/// second.
-fn fans_recording(label: &str) -> PathBuf {
+/// The four minutes from `MORNING` in whose every second the Mac read what `reading` gives.
+fn machine_recording(label: &str, reading: impl Fn(u64) -> MachineValue) -> PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
     let mut appender = appender_start(&recording, [1; 16]);
     for tick in 0..240 {
         let mut second = Second::new();
         tick_at(&mut second, MORNING + tick, tick);
-        let speed = match tick {
-            90 => 5_600.0,
-            60..180 => 5_200.0,
-            _ => 1_350.0,
-        };
-        second.machine.push(files_value("fan_rpm", 0, speed));
+        second.machine.push(reading(tick));
         second.processes.push(process(0, SECOND_NS / 100, 1 << 30));
         assert_eq!(appender.append(&second, two_apps), Outcome::Written);
     }
@@ -98,7 +92,14 @@ fn it_lists_what_graphs_that_are_not_on_the_dashboard_read(cx: &mut TestAppConte
 fn it_says_how_far_a_reading_went_where_the_graphs_read_means(cx: &mut TestAppContext) {
     // Goal: "up to" names the highest second and not the highest mean the graphs draw.
     // Method: read the fans over two hours, in spans of a minute, faster in one second.
-    let path = fans_recording("happened-highest");
+    let path = machine_recording("happened-highest", |tick| {
+        let speed = match tick {
+            90 => 5_600.0,
+            60..180 => 5_200.0,
+            _ => 1_350.0,
+        };
+        files_value("fan_rpm", 0, speed)
+    });
     let board = open_over(cx, path, (MORNING + 240, 7_200));
 
     let list = board
@@ -107,6 +108,27 @@ fn it_says_how_far_a_reading_went_where_the_graphs_read_means(cx: &mut TestAppCo
 
     let fans = list.iter().find(|told| told.title == "The fans spun up");
     assert_eq!(fans.unwrap().details[0], "Up to 5,600 rpm");
+    board.close();
+}
+
+#[gpui::test]
+fn it_tells_of_busy_graphics(cx: &mut TestAppContext) {
+    // Goal: what the graphics read reaches the list. Method: keep them busy for the second and
+    // third of four minutes.
+    let path = machine_recording("happened-graphics", |tick| {
+        let busy = (60..180).contains(&tick);
+        let active_ns = if busy { 900_000_000.0 } else { 100_000_000.0 };
+        files_value("gpu_state_active_ns", 0, active_ns)
+    });
+    let board = open_over(cx, path, (MORNING + 240, 240));
+
+    let list = board
+        .page
+        .read_with(&board.context, |page, _| page.happened_list().unwrap());
+
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].title, "The graphics were busy");
+    assert_eq!(list[0].seconds, MORNING + 60..MORNING + 180);
     board.close();
 }
 
