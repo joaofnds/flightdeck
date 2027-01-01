@@ -136,11 +136,7 @@ impl<const READINGS: usize> ReadingRows<READINGS> {
         (readings, without_last): (&[usize], bool),
         mut each: impl FnMut(usize, Row<'_, READINGS>) -> Result<(), Refusal>,
     ) -> Result<(), Refusal> {
-        assert!(
-            readings
-                .iter()
-                .all(|&reading| self.held & (1 << reading) != 0)
-        );
+        self.holds(readings);
         let owner = usize_from_u32(owner);
         let start = usize_from_u32(self.starts[owner]);
         for (row, second) in (start..).zip(seconds_of(self.placed.presence[owner])) {
@@ -161,6 +157,38 @@ impl<const READINGS: usize> ReadingRows<READINGS> {
             each(second, Row::Withheld(&usage, status.attribution()))?;
         }
         Ok(())
+    }
+
+    /// What the rows of `owner` come to over the seconds of `seconds`, a bit for each, of the
+    /// `readings` the last of which is a part of the others where they are `without_last`. Leaves
+    /// out a row that lacks one of them, and one whose attribution `takes` does not.
+    pub(crate) fn sum(
+        &self,
+        owner: u32,
+        (readings, without_last): (&[usize], bool),
+        (seconds, takes): (u128, impl Fn(Attribution) -> bool),
+    ) -> Result<i64, Refusal> {
+        self.holds(readings);
+        let owner = usize_from_u32(owner);
+        let start = usize_from_u32(self.starts[owner]);
+        let mut sum = 0_i64;
+        for (row, second) in (start..).zip(seconds_of(self.placed.presence[owner])) {
+            let status = self.placed.statuses[row];
+            let has = |&reading: &usize| status.has(reading);
+            let counts =
+                status.whole() || (readings.iter().all(has) && takes(status.attribution()));
+            if counts && seconds & (1 << second) != 0 {
+                let value = |reading: usize| self.values[reading][row];
+                let read = read_together(value, (readings, without_last))?;
+                sum = sum.checked_add(read).ok_or(Refusal)?;
+            }
+        }
+        Ok(sum)
+    }
+
+    /// Checks that these hold every one of `readings`, whose values would otherwise read as zero.
+    fn holds(&self, readings: &[usize]) {
+        assert!((readings.iter()).all(|&reading| self.held & (1 << reading) != 0));
     }
 
     /// Reads the rows of the `owners` owners of `kind` with the readings `wanted`, a bit for

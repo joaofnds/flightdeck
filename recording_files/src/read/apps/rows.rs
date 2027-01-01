@@ -163,6 +163,17 @@ impl RowNumbers {
         Ok(())
     }
 
+    /// Why the owner a process counts for takes none of a row's changes, where `attribution` says
+    /// so of its App.
+    fn process_attribution(&self, attribution: Attribution) -> Attribution {
+        match (self.by, attribution) {
+            // A process's readings are its own, whatever App they count for, and what started it
+            // stays the same whichever program it runs.
+            (By::Process, Attribution::ProgramUnread(_)) | (By::Starter, _) => Attribution::App,
+            (_, attribution) => attribution,
+        }
+    }
+
     /// Adds a process's row to its owner's second `one`.
     fn process_add(
         &self,
@@ -171,12 +182,7 @@ impl RowNumbers {
         attribution: Attribution,
         measure: &Measure,
     ) -> Result<(), Refusal> {
-        let attribution = match (self.by, attribution) {
-            // A process's readings are its own, whatever App they count for, and what started it
-            // stays the same whichever program it runs.
-            (By::Process, Attribution::ProgramUnread(_)) | (By::Starter, _) => Attribution::App,
-            (_, attribution) => attribution,
-        };
+        let attribution = self.process_attribution(attribution);
         member_add(&mut one.second, usage, attribution, *measure)?;
         one.observe(Member::of(measure, &usage.absences, attribution));
         Ok(())

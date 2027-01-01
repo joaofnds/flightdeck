@@ -8,6 +8,7 @@ use crate::minute::{MinuteFile, OLDER_MAGIC, RowKind};
 use crate::open_file::DecodedFile;
 use crate::property_tests::{column_files_swept, minute_file};
 use crate::second::{Attribution, COALITION_READINGS, PROCESS_READINGS, Usage};
+use crate::summary::MEASURES;
 use crate::test_files::{EVERY_ITEM_OLDER, columns_of, columns_written, magic_of};
 
 /// Rows of one kind of owner, each with its second, its owner, its readings and what it counts
@@ -88,6 +89,72 @@ fn a_question_of_one_reading_loses_no_absence_of_it() {
     }
 
     assert!(absent > 0);
+}
+
+#[test]
+fn a_sum_counts_the_rows_that_hold_every_reading_of_a_measure() {
+    // Goal: what an owner did in a minute adds up the rows that hold every reading a measure takes,
+    // in the seconds and of the attributions asked, and no others.
+    // Method: add up each measure of each owner over all the seconds and over every other, with and
+    // without the rows its App takes no changes of, and add up the rows of the file decoded whole.
+    let every = RowReadings {
+        processes: (1 << PROCESS_READINGS) - 1,
+        coalitions: (1 << COALITION_READINGS) - 1,
+    };
+    for bytes in [minute_file(), EVERY_ITEM_OLDER.to_vec()] {
+        let (processes, coalitions) = whole_file_rows(&bytes).unwrap();
+        let (rows, owners) = asked_rows(&bytes, every).unwrap();
+        // The first two are of the processor, of which each row holds some.
+        sums_match((&rows.processes, &processes), owners.0, (&[0, 1], true));
+        for measure in &MEASURES {
+            let of_process = (measure.readings, measure.without_last);
+            sums_match((&rows.processes, &processes), owners.0, of_process);
+            let of_coalition = (measure.coalition_readings, measure.without_last);
+            if !measure.coalition_readings.is_empty() {
+                sums_match((&rows.coalitions, &coalitions), owners.1, of_coalition);
+            }
+        }
+    }
+}
+
+/// Checks what `rows` say each of `owners` owners read of `readings` against `file`, the same rows
+/// of the file decoded whole.
+fn sums_match<const READINGS: usize>(
+    (rows, file): (&ReadingRows<READINGS>, &Rows<READINGS>),
+    owners: usize,
+    readings: (&[usize], bool),
+) {
+    for seconds in [u128::MAX, u128::MAX / 3] {
+        for every_attribution in [true, false] {
+            let takes = |of: Attribution| every_attribution || of == Attribution::App;
+            let mut sums = vec![0; owners];
+            for (second, owner, usage, attribution) in file {
+                let has = readings.0.iter().all(|&reading| usage.has(reading));
+                if has && takes(*attribution) && seconds & (1 << second) != 0 {
+                    sums[usize::try_from(*owner).unwrap()] += together(usage, readings);
+                }
+            }
+
+            for (owner, sum) in (0..).zip(sums) {
+                let read = rows.sum(owner, readings, (seconds, takes)).unwrap();
+                assert_eq!(read, sum, "owner {owner}, readings {readings:?}");
+            }
+        }
+    }
+}
+
+/// What a row's readings come to, the last being a part of the others where the second says so.
+fn together<const READINGS: usize>(
+    usage: &Usage<READINGS>,
+    (readings, without_last): (&[usize], bool),
+) -> i64 {
+    let read = readings.iter().map(|&reading| usage.values[reading]);
+    let last = usage.values[*readings.last().unwrap()];
+    if without_last {
+        (read.sum::<i64>() - 2 * last).max(0)
+    } else {
+        read.sum()
+    }
 }
 
 /// The ids of the columns of the rows `valid` holds.

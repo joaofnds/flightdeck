@@ -13,7 +13,7 @@ use crate::minute::{OwnerRows, Row};
 use crate::open_file::OpenTables;
 use crate::read::question::{Question, Ranking};
 use crate::read::{SECOND_NS, minute_seconds};
-use crate::second::Tick;
+use crate::second::{Attribution, Tick};
 use crate::summary::{AppSummary, Measure};
 use crate::{ReadError, Refusal};
 
@@ -107,36 +107,51 @@ impl UnnamedOwners {
         rows: &OwnerRows,
     ) -> Result<RowOwners, Refusal> {
         assert!(question.ranks_biggest());
-        let counted = self.numbers.minute_counted();
         let mut read = Vec::new();
         for ranking in Question::rankings(question) {
             let measure = ranking.measured();
             if rows.hold(measure) {
-                read.push(self.minute_folded_sums(tables, (&counted, rows), measure)?);
+                read.push(self.minute_folded_sums(tables, rows, measure)?);
             }
         }
         Ok(self.named_biggest(question, &read, (grouping, tables)))
     }
 
     /// What each owner read of `measure` over the minute, but for the seconds a counter has no
-    /// change in.
+    /// change in. Goes over the processes in the file's order, in which their rows lie.
     fn minute_folded_sums(
         &self,
         tables: &OpenTables,
-        (counted, rows): (&[(u32, Counts)], &OwnerRows),
+        rows: &OwnerRows,
         measure: &Measure,
     ) -> Result<Vec<i64>, Refusal> {
-        let mut sums = vec![0_i64; self.count()];
-        (self.numbers).minute_owners(counted, rows, measure, |owner, first, seconds| {
-            let sum = &mut sums[usize_from_u32(owner)];
-            for (tick, one) in tables.ticks[first..].iter().zip(seconds) {
-                if measure.kind == Kind::Counter && tick.elapsed_ns.is_none() {
-                    continue;
-                }
-                *sum = sum.checked_add(one.second.known_sum).ok_or(Refusal)?;
+        let counter = measure.kind == Kind::Counter;
+        let mut seconds = 0_u128;
+        for (second, tick) in tables.ticks.iter().enumerate() {
+            if !counter || tick.elapsed_ns.is_some() {
+                seconds |= 1 << second;
             }
-            Ok(())
-        })?;
+        }
+        let of_process = (measure.readings, measure.without_last);
+        let of_coalition = (measure.coalition_readings, measure.without_last);
+        let takes = |attribution| {
+            !counter || self.numbers.process_attribution(attribution) == Attribution::App
+        };
+
+        let mut sums = vec![0_i64; self.count()];
+        for (owner, counts) in self.numbers.counted() {
+            let read = match counts {
+                Counts::Process(process) => {
+                    (rows.processes).sum(process, of_process, (seconds, takes))?
+                }
+                Counts::Coalition(_) if measure.coalition_readings.is_empty() => 0,
+                Counts::Coalition(coalition) => {
+                    (rows.coalitions).sum(coalition, of_coalition, (seconds, |_| true))?
+                }
+            };
+            let sum = &mut sums[usize_from_u32(owner)];
+            *sum = sum.checked_add(read).ok_or(Refusal)?;
+        }
         Ok(sums)
     }
 }
@@ -219,10 +234,9 @@ impl RowNumbers {
         Ok(())
     }
 
-    /// What each owner counts, by owner, its processes before its coalitions and each in the
-    /// file's order. A minute of builds has over a hundred thousand of them, which took a sort a
-    /// seventh of the read's time.
-    fn minute_counted(&self) -> Vec<(u32, Counts)> {
+    /// What the owners count, each thing with its owner, the processes before the coalitions and
+    /// each in the file's order.
+    fn counted(&self) -> impl Iterator<Item = (u32, Counts)> {
         fn of(
             owners: &[Option<u32>],
             counts: fn(u32) -> Counts,
@@ -231,14 +245,17 @@ impl RowNumbers {
                 .zip(owners)
                 .filter_map(move |(number, &owner)| Some((owner?, counts(number))))
         }
-        let each = || {
-            let processes = of(&self.processes, Counts::Process);
-            processes.chain(of(&self.coalitions, Counts::Coalition))
-        };
+        let processes = of(&self.processes, Counts::Process);
+        processes.chain(of(&self.coalitions, Counts::Coalition))
+    }
 
+    /// What each owner counts, by owner, its processes before its coalitions and each in the
+    /// file's order. A minute of builds has over a hundred thousand of them, which took a sort a
+    /// seventh of the read's time.
+    fn minute_counted(&self) -> Vec<(u32, Counts)> {
         // Where the next thing each owner counts goes.
         let mut places: Vec<usize> = Vec::new();
-        for (owner, _) in each() {
+        for (owner, _) in self.counted() {
             let owner = usize_from_u32(owner);
             if owner >= places.len() {
                 places.resize(owner.strict_add(1), 0);
@@ -252,7 +269,7 @@ impl RowNumbers {
         }
 
         let mut counted = vec![(0, Counts::Process(0)); total];
-        for (owner, counts) in each() {
+        for (owner, counts) in self.counted() {
             let place = &mut places[usize_from_u32(owner)];
             counted[*place] = (owner, counts);
             *place = place.strict_add(1);
@@ -260,3 +277,6 @@ impl RowNumbers {
         counted
     }
 }
+
+#[cfg(test)]
+mod tests;
