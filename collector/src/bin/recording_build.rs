@@ -95,6 +95,9 @@ fn main_build(build: &Build) -> io::Result<()> {
 
 /// The process macOS gives the children of one that has exited.
 const LAUNCHD: u32 = 1;
+/// How often a resting build looks whether its recording process is gone. Most rests last about a
+/// second, so the looks wake the Mac little more than the rests do.
+const RECORDER_LOOK: Duration = Duration::from_secs(1);
 
 /// The clock of a build for the recording process that started this one. It counts the build's CPU
 /// at full speed, since macOS runs the app's builder on slow cores, where the same share of a
@@ -113,11 +116,17 @@ impl Clock for RecorderClock {
         u64::try_from(self.started.elapsed().as_nanos()).unwrap_or(u64::MAX)
     }
 
+    /// Fails once the recording process is gone, since the next start has the file written again
+    /// and nobody waits for this one.
     fn rest(&self, rest_ns: u64) -> io::Result<()> {
-        std::thread::sleep(Duration::from_nanos(rest_ns));
-        // The next start has the file written again, so nobody waits for this one.
-        if parent_id() == LAUNCHD {
-            return Err(io::ErrorKind::BrokenPipe.into());
+        let mut left = Duration::from_nanos(rest_ns);
+        while !left.is_zero() {
+            let look = left.min(RECORDER_LOOK);
+            std::thread::sleep(look);
+            if parent_id() == LAUNCHD {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            left -= look;
         }
         Ok(())
     }

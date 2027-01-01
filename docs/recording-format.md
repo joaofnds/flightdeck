@@ -1147,7 +1147,7 @@ still running four hours after its start, and the build counts as a failed try. 
 what the slowest build measured, an hour of 28,384 processes a second in 9.4 s of CPU without rests,
 takes with them. A stop of the process kills a build under way at once and starts none, so a stop
 waits for no build and the next start builds it again. A builder whose recording process is gone, as
-after a kill, ends after its next rest.
+after a kill, ends within a second once it rests, however long that rest is.
 
 Both builds are one builder (`recording_files::period::PeriodBuilder`), which takes all its room
 when it is made and allocates nothing after (coding-style.md, Memory), run in the builder process

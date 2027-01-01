@@ -211,9 +211,9 @@ mod tests {
     fn a_builder_whose_recording_process_is_gone_ends_without_its_file() {
         // Goal: a builder rests for minutes, so one whose recording process was killed uses no
         // more of the Mac for a file the next start has written again.
-        // Method: have a shell start `recording_build` on two minutes at the share of a core
-        // that rests it for a second at a time, and exit at once, and wait until no process
-        // named for the test's directory is left.
+        // Method: have a shell start `recording_build` on two minutes at a share of a core so
+        // small that its first rest lasts at least twenty seconds, and exit at once, and wait ten
+        // seconds at most until no process named for the test's directory is left.
         let scratch = Scratch::new("orphan-builder");
         let unused =
             ChildBuild::new(Path::new("/usr/bin/false"), BUILD, CPU_PPM_WHOLE, DEADLINE).unwrap();
@@ -226,7 +226,7 @@ mod tests {
         shell
             .args(["-c", "\"$@\" &", "sh"])
             .arg(env!("CARGO_BIN_EXE_recording_build"))
-            .args(["--period", "hour", "--cpu-ppm", "2000"])
+            .args(["--period", "hour", "--cpu-ppm", "100"])
             .args(["--stamp", &newest.to_string()])
             .args(["--start", &(START / 3_600).to_string()])
             .args(["--build", &format!("{BUILD:016x}")])
