@@ -261,6 +261,44 @@ fn a_directory_left_with_no_reading_brings_back_no_hour_let_go() {
 }
 
 #[test]
+fn a_day_that_let_go_of_its_first_hour_lacks_none_of_its_others() {
+    // Goal: the oldest day of a long chart does not say that it lacks readings its hours hold.
+    // Method: let go of a day's first hour, keep readings for a week, let the minutes of its other
+    // hour go too, and read that hour from the day's first hour on.
+    let scratch = Scratch::new("let-go-others");
+    let (path, mut mac, mut process) = first_hour_let_go(&scratch.0);
+    period_set(&path, 7 * DAY);
+    mac.wait(DAY);
+    passes(&mut process, &mac, 1);
+
+    assert_eq!(minutes(&path), 0);
+    for level in [Level::TenSeconds, Level::TenMinutes, Level::Hour] {
+        let points = read(&path, level, RANGE.start..RANGE.start + 2 * HOUR);
+        assert_eq!(seconds_drawn(&points)[0], RANGE.start + HOUR);
+        assert!(!points.incomplete(), "{level:?}");
+    }
+}
+
+#[test]
+fn a_day_the_period_cuts_lacks_none_of_the_hours_it_keeps() {
+    // Goal: the oldest day of a chart of the whole period does not say that it lacks readings.
+    // Method: let the minutes of a day go, then its first hour once a week has passed, and read
+    // its other hour.
+    let scratch = Scratch::new("let-go-edge");
+    let (path, mut mac, mut process) = recorded(&scratch.0);
+    mac.wait(DAY);
+    passes(&mut process, &mac, 4);
+    mac.wait(6 * DAY - HOUR - 15);
+    passes(&mut process, &mac, 1);
+
+    assert_eq!(minutes(&path), 0);
+    let points = read(&path, Level::Hour, RANGE.start..RANGE.start + 2 * HOUR);
+
+    assert_eq!(seconds_drawn(&points), [RANGE.start + HOUR]);
+    assert!(!points.incomplete());
+}
+
+#[test]
 fn an_hour_lost_after_a_day_with_no_reading_is_drawn_from_its_days_file() {
     // Goal: an hour whose file is lost stays on a chart for as long as the day's file holds it,
     // though the Mac was off all of the day before.

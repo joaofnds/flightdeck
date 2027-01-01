@@ -491,13 +491,17 @@ struct DayRead {
 }
 
 impl DayRead {
-    /// Collapse refused parts before expanding gaps across requested lines.
+    /// Collapse refused parts before expanding gaps across requested lines. A day's file refused
+    /// names every minute it was made from, and the hours read in its place hold theirs.
     fn gaps_take(
         &mut self,
         opens: &BTreeSet<Minute>,
         spans: &mut Spans,
         left: &mut usize,
     ) -> Result<(), ReadError> {
+        for file in &self.files {
+            file.sources_leave(&mut self.missing);
+        }
         let missing: BTreeSet<_> = self
             .missing
             .difference(opens)
@@ -782,12 +786,17 @@ impl SummarizedFile {
             }
             remaining.remove(&minute);
         }
+        self.sources_leave(remaining);
+        true
+    }
+
+    /// Takes each minute the file was made from out of `minutes`.
+    fn sources_leave(&self, minutes: &mut BTreeSet<Minute>) {
         for (source, _) in &self.coverage.sources {
             if let Some(minute) = read_summaries_minute(source) {
-                remaining.remove(&minute);
+                minutes.remove(&minute);
             }
         }
-        true
     }
 }
 
