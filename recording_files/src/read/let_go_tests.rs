@@ -1,6 +1,7 @@
 //! What a chart draws of hours whose minutes the recording let go of, under a period longer than
 //! the day it keeps every second for (docs/recording-format.md, Retention).
 use std::ops::Range;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::gaps_tests::{appended_run, file_named, spans_drawn};
@@ -261,6 +262,56 @@ fn a_directory_left_with_no_reading_brings_back_no_hour_let_go() {
 }
 
 #[test]
+fn a_clock_set_back_brings_back_no_hour_let_go() {
+    // Goal: an hour the recording deleted stays off a chart of a week though the wall clock then
+    // went back to before it, since the age of a reading decides what is deleted.
+    // Method: two hours after a run, set the clock back five and record another. Have the day's
+    // file made, let go of the first run's hours, keep readings for a week, and read the day.
+    let scratch = Scratch::new("let-go-clock");
+    let (path, mut mac, process) = appended_run(&scratch.0, START, 150);
+    period_set(&path, DAY);
+    drop(process);
+    mac.wait(2 * HOUR);
+    mac.step_wall(-5 * 3_600);
+    let mut process = second_run(&path, &mut mac, 150);
+    mac.wait(18 * HOUR);
+    passes(&mut process, &mac, 6);
+    mac.wait(4 * HOUR);
+    passes(&mut process, &mac, 1);
+    period_set(&path, 7 * DAY);
+
+    let points = read(
+        &path,
+        Level::Hour,
+        RANGE.start - 10 * HOUR..RANGE.start + 14 * HOUR,
+    );
+
+    assert_eq!(seconds_drawn(&points), [RANGE.start - 2 * HOUR]);
+}
+
+#[test]
+fn a_day_no_reader_can_open_leaves_the_days_after_it_readable() {
+    // Goal: a chart of a day is drawn whatever became of the days before it.
+    // Method: let go of a day's first hour, take the reader's leave to open the day before, and
+    // read the day, whose file answers, since an older reading may be in the one before.
+    let scratch = Scratch::new("let-go-closed");
+    let (path, _mac, _process) = first_hour_let_go(&scratch.0);
+    period_set(&path, 7 * DAY);
+    let before = path.join("2026-11-30");
+    std::fs::create_dir(&before).unwrap();
+    let mode = |mode| std::fs::set_permissions(&before, std::fs::Permissions::from_mode(mode));
+    let mut points = Points::new(&LINES);
+
+    mode(0o000).unwrap();
+    let range = RANGE.start..RANGE.start + 2 * HOUR;
+    let read = Reader::new().read_at(&path, range, Level::Hour, &mut points);
+    mode(0o700).unwrap();
+
+    read.unwrap();
+    assert_eq!(seconds_drawn(&points), [RANGE.start, RANGE.start + HOUR]);
+}
+
+#[test]
 fn a_day_that_let_go_of_its_first_hour_lacks_none_of_its_others() {
     // Goal: the oldest day of a long chart does not say that it lacks readings its hours hold.
     // Method: let go of a day's first hour, keep readings for a week, let the minutes of its other
@@ -311,15 +362,7 @@ fn an_hour_lost_after_a_day_with_no_reading_is_drawn_from_its_days_file() {
     passes(&mut process, &mac, 1);
     drop(process);
     mac.wait(2 * DAY - 30);
-    let mut process = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
-    let mut second = crate::second::Second::new();
-    for tick in 0..150 {
-        super::tests::cpu_second_at(&mut second, &mac, tick);
-        second.machine.push(super::gaps_tests::wired(tick));
-        process.append(&second);
-        mac.wait(1);
-    }
-    process.appender.close();
+    let mut process = second_run(&path, &mut mac, 150);
     mac.wait(2 * DAY);
     passes(&mut process, &mac, 6);
     hour_lost(&path, START / HOUR);
@@ -329,6 +372,20 @@ fn an_hour_lost_after_a_day_with_no_reading_is_drawn_from_its_days_file() {
     assert!(!path.join("2026-11-30").exists());
     assert_eq!(seconds_drawn(&points), [RANGE.start, RANGE.start + HOUR]);
     assert!(!points.incomplete());
+}
+
+/// Records `seconds` into the recording at `path` from a run after its first, which has ended.
+fn second_run(path: &Path, mac: &mut Mac, seconds: u64) -> Process {
+    let mut process = Process::start(path, mac, [2; 16], &mut no_steps).unwrap();
+    let mut second = crate::second::Second::new();
+    for tick in 0..seconds {
+        super::tests::cpu_second_at(&mut second, mac, tick);
+        second.machine.push(super::gaps_tests::wired(tick));
+        process.append(&second);
+        mac.wait(1);
+    }
+    process.appender.close();
+    process
 }
 
 /// Deletes the file of wall hour `lost` of the recording at `path`, which its period keeps.
@@ -368,15 +425,7 @@ fn a_clock_set_back_into_an_hour_let_go_adds_to_it() {
     passes(&mut process, &mac, 1);
     drop(process);
     mac.wall_ns = (START - 8 * MINUTE) * 1_000_000_000;
-    let mut again = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
-    let mut second = crate::second::Second::new();
-    for tick in 0..60 {
-        super::tests::cpu_second_at(&mut second, &mac, tick);
-        second.machine.push(super::gaps_tests::wired(tick));
-        again.append(&second);
-        mac.wait(1);
-    }
-    again.appender.close();
+    let mut again = second_run(&path, &mut mac, 60);
     mac.wait(3 * HOUR);
 
     passes(&mut again, &mac, 4);

@@ -52,8 +52,9 @@ process replace all of them.
 - **Names use UTC wall time.** A minute named in local time can occur twice at a daylight saving
   change. The wall time in a name places a file on charts and in directories, and never decides
   its age.
-- **One directory a UTC day.** A range lists only the days it covers. At the ten-year retention
-  the settings allow, one directory would hold 5.3 million files.
+- **One directory a UTC day.** A range lists the files of the days it covers, and those of the
+  others only for the recording's oldest stamp, as Hours and days below says. At the ten-year
+  retention the settings allow, one directory would hold 5.3 million files.
 - **`<run>`** is 32 lowercase hexadecimal digits, **`<part>`** and **`<stamp>`** are decimal. The
   stamp is in whole seconds. An open file's name has no stamp, since it is not final.
 - **Open samples and temporary seals live in `open/`.** A rename from `open/` into a day
@@ -1302,20 +1303,22 @@ version before it could delete the files of another magic and build them again.
   spans of its seconds are still there, so the read draws its gap and says up to when it found
   such minutes (`Points::let_go_until`), and the caller reads ten-second spans in place of the
   seconds.
-- **Hours and days.** Try the newest eligible day at ten-minute and hour levels, then the
-  newest hour for each uncovered hour, then individual minutes. A period can replace its
-  children only when it reports no omissions, every listed minute of it is one of its sources
-  in name and inode, and the requested columns pass their checks. Where a source has no file
-  any more, the period is all there is of that minute, so it stands even beside a minute it was
-  not made from, and the read takes that minute too. A day's file stands for none of its hours
-  once the retention period let go of its first ones, even where the user keeps readings for longer
-  since, so the read takes the hours left. Otherwise a week would show hours that no shorter range
-  can, as on 2026-12-26, when a day's file held half an hour the recording had deleted. A recording
-  begins so in a day whose first hour or minute file is later than midnight and that no other day
-  with a file comes before. The minutes the refused file names are missing only where no hour read in
-  its place was made from them. Verify the tick counts and
-  the identity of each peak before accepting the result. A failed
-  attempt contributes no values or App totals. Its children can still supply them.
+- **Hours and days.** Try the newest eligible day at ten-minute and hour levels, then the newest
+  hour for each uncovered hour, then individual minutes. A period can replace its children only
+  when it reports no omissions, every listed minute of it is one of its sources in name and inode,
+  and the requested columns pass their checks. Where a source has no file any more, the period is
+  all there is of that minute, so it stands even beside a minute it was not made from, and the
+  read takes that minute too. A day's file stands for none of its hours once the retention period
+  let go of one, even where the user keeps readings for longer since, so the read takes the hours
+  left. Otherwise a week would show hours that no shorter range can, as on 2026-12-26, when a
+  day's file held half an hour the recording had deleted. The period deletes files by their
+  stamps, so it let go of an hour where no file of the recording is as old as the hour's newest
+  reading. An hour file lost some other way from the very beginning of a recording looks the same,
+  so that hour is drawn nowhere and marked nowhere. A reader looks for the oldest stamp once in a
+  read, and only where a day with a file of its own has an hour without one. The minutes the
+  refused file names are missing only where no hour read in its place was made from them. Verify
+  the tick counts and the identity of each peak before accepting the result. A failed attempt
+  contributes no values or App totals. Its children can still supply them.
 - **Hours without a file.** At spans longer than a minute, the reader adds up the minutes of an hour
   that has no file as it decodes them, ten at a time, and keeps what its file would give in place of
   sixty lists of Apps (`recording_files/src/read/summaries/hours.rs`). An update that changes what

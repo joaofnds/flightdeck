@@ -13,7 +13,7 @@ use super::plan::Plan;
 use super::question::{Asked, Question};
 use super::{
     DayListing, FileDecoder, FileFacts, Gap, Losses, MINUTE_SECONDS, Minute, OpenParts, Points,
-    Reader, ReadingName, Untaken, facts_newer, minute_seconds, of_file_facts,
+    Reader, ReadingName, Untaken, facts_newer, hour_of, minute_seconds, of_file_facts,
 };
 use crate::Refusal;
 use crate::convert::{u64_from_usize, usize_from_u32};
@@ -567,9 +567,11 @@ impl Coverage {
         plan: &Plan,
         gone: &mut BTreeSet<Minute>,
     ) {
+        let let_go = self.hours_let_go(listing);
         for (minute, _) in &self.sources {
             if let Some(identity @ (wall_minute, run, _)) = read_summaries_minute(minute)
                 && self.includes(name, wall_minute)
+                && !hour_of(minute).is_some_and(|hour| let_go.contains(&hour))
                 && plan.takes_run(run)
                 && minute_seconds(wall_minute).start < plan.seconds().end
                 && minute_seconds(wall_minute).end > plan.seconds().start
@@ -578,6 +580,22 @@ impl Coverage {
                 gone.insert(identity);
             }
         }
+    }
+
+    /// The wall hours of the period that the recording let go of whole, since it holds no file as
+    /// old as their newest reading.
+    fn hours_let_go(&self, listing: &DayListing<'_>) -> BTreeSet<u64> {
+        let hours = self
+            .sources
+            .chunk_by(|(minute, _), (next, _)| hour_of(minute) == hour_of(next));
+        let old = |(source, _): &(FileName, u64)| match *source {
+            FileName::Minute { stamp, .. } => stamp < listing.oldest_stamp,
+            _ => false,
+        };
+        hours
+            .filter(|minutes| minutes.iter().all(old))
+            .filter_map(|minutes| hour_of(&minutes[0].0))
+            .collect()
     }
 
     /// Whether the file, as `listing` holds it, stands for the minutes it was made from. A minute
@@ -596,8 +614,7 @@ impl Coverage {
         if matches!(name, FileName::Minute { .. }) {
             return true;
         }
-        let oldest = self.sources.first();
-        if oldest.is_some_and(|(minute, _)| let_go(minute, listing)) {
+        if !self.hours_let_go(listing).is_empty() {
             return false;
         }
         let mut current = self.current(name, listing, cutoff);
@@ -646,14 +663,7 @@ impl Coverage {
     }
 }
 
-/// Whether the recording let go of the hour of the minute file `source` whole.
-fn let_go(source: &FileName, listing: &DayListing<'_>) -> bool {
-    matches!(*source, FileName::Minute { wall_minute, .. }
-        if wall_minute / 60 < listing.first_hour) // floors to the hour
-}
-
-/// Whether `listing` holds no file of the minute, run and part of `source`, which `cutoff` keeps
-/// and the recording did not let go of with its hour.
+/// Whether `listing` holds no file of the minute, run and part of `source`, which `cutoff` keeps.
 fn source_gone(source: &FileName, listing: &DayListing<'_>, cutoff: u64) -> bool {
     let FileName::Minute {
         wall_minute,
@@ -671,7 +681,7 @@ fn source_gone(source: &FileName, listing: &DayListing<'_>, cutoff: u64) -> bool
         stamp,
     };
     let mut files = listing.inodes.range(stamped(0)..=stamped(u64::MAX));
-    stamp >= cutoff && !let_go(source, listing) && files.next().is_none()
+    stamp >= cutoff && files.next().is_none()
 }
 
 #[derive(Clone)]
