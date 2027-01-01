@@ -705,6 +705,7 @@ impl LiveDashboard {
             facts: self.board_chart_text_facts(panel, awaits || goes_on),
             whole_mac: self.board_singled().is_some()
                 && !self.board_singles(&panel.id)
+                && !self.board_graph(&panel.id).of_recorder()
                 && !panel.lines.is_empty()
                 && !awaits,
         }

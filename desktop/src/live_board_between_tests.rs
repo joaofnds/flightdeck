@@ -44,7 +44,7 @@ impl Board {
     }
 
     /// The key of the App named Surge.
-    fn surge(&self) -> AppKeyed {
+    pub(super) fn surge(&self) -> AppKeyed {
         self.page.read_with(&self.context, |page, _| {
             let apps = &page.files_board_table().unwrap().apps;
             let surge = apps.iter().find(|app| app.name == "Surge").unwrap();

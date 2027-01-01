@@ -4,6 +4,7 @@ use recording_files::lifecycle::Recording;
 
 use super::super::everything_tests::append_tick_holding;
 use super::{Board, MORNING};
+use crate::live_board::{Module, place};
 use crate::live_projection::files_projection::tests::{appender_start, recording_path};
 
 impl Board {
@@ -59,6 +60,34 @@ fn pressing_an_app_draws_it_alone_in_every_graph(cx: &mut TestAppContext) {
         (board.layers("board-cpu"), board.layers("board-memory")),
         before
     );
+    board.close();
+}
+
+#[gpui::test]
+fn the_recorder_s_graph_beside_an_app_singled_out_is_not_called_the_whole_mac_s(
+    cx: &mut TestAppContext,
+) {
+    // Goal: "Whole Mac" stands on no graph of what one program used. Method: single Surge out on a
+    // page of the recorder's two graphs and of swap, which no App has a part of.
+    let mut board = Board::open(cx, "single-recorder");
+    let surge = board.surge();
+    let recorder = ["board-flightdeck-cpu", "board-flightdeck-memory"];
+
+    board.page.update(&mut board.context, |page, cx| {
+        let graphs = recorder.into_iter().chain(["board-swap"]);
+        let placed = graphs.zip([0, 4, 8]).map(|(graph, column)| {
+            let graph = Module::Chart(graph.into());
+            (graph, place(column, 0, 4, 5))
+        });
+        page.board.dashboard.modules = placed.collect();
+        page.board_single_out(&surge, cx);
+    });
+    board.context.run_until_parked();
+
+    assert!(board.shows("board-whole-mac:board-swap"));
+    assert!(!board.shows("board-whole-mac:board-flightdeck-cpu"));
+    assert!(!board.shows("board-whole-mac:board-flightdeck-memory"));
+    assert!(recorder.iter().all(|graph| !board.layers(graph).is_empty()));
     board.close();
 }
 

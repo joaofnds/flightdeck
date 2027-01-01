@@ -367,6 +367,15 @@ impl Graph {
         }
     }
 
+    /// Whether the graph draws what Flightdeck's own recorder took and nothing of the Mac.
+    pub(crate) fn of_recorder(&self) -> bool {
+        let Drawing::Lines { lines, .. } = &self.drawing else {
+            return false;
+        };
+        let mut readings = lines.iter().map(|line| line.reading.line);
+        readings.all(|line| matches!(line, Line::RecordingCpu | Line::RecordingFootprint))
+    }
+
     fn described(value: &Value) -> Result<Self, String> {
         let Some(id) = value["id"].as_str().filter(|id| !id.is_empty()) else {
             return Err("A graph has no id.".into());
