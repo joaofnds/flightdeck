@@ -172,6 +172,10 @@ graph of states answers each of its cells the same way. It refuses a graph the p
 `reduce-motion on` stops live chart motion in the driven app. `reduce-motion off` restores
 the macOS preference. Neither command changes system settings. In `state`, `reduce_motion`
 reports the effective preference. Without motion the charts stand at the newest second read.
+`hours 12|24|mac` writes the times of day in twelve hours, in twenty-four or as the Mac does,
+which a launched app does by itself and a recording read by command does not, so a check of one
+reads the same on every Mac. `state` answers the ones in use under `hours`, and the times under
+each graph under its `times`.
 `motion start` watches every chart about 200 times a second, and `motion stop` answers what it saw
 of each chart and the `worst` of them all: under `stood_ms` the longest a chart stood still, the
 largest `leap_pixels` it made at once, how far it went `back_pixels`, how far it was `off_pixels`

@@ -8,7 +8,7 @@ use crate::native_input::{FIELD_BACKGROUND, Field, TextInput};
 
 const FORMAT: &str = "YYYY-MM-DD HH:MM:SS";
 
-const WORDS_HINT: &str = "Type a range, such as 2h or 14:00 - 15:30";
+const WORDS_HINT: &str = "Type a range, such as 2h or 9:00 - 10:30";
 /// The field that takes a range in words.
 const WORDS_FIELD: Field = Field {
     id: "range-words",

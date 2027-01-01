@@ -15,6 +15,7 @@ use crate::charts;
 use crate::charts::facts::{line_highs, line_reads};
 use crate::charts::states::StateRow;
 use crate::data::Panel;
+use crate::hour_cycle::HourCycle;
 use crate::live_board::{MODULE_PADDING, Module, ink};
 use crate::live_board_bar::day_unnamed;
 use crate::live_board_ids as id;
@@ -40,9 +41,10 @@ const MINUTE: u64 = 60;
 const TOP: f32 = 34.0;
 const ROW_HEIGHT: f32 = 40.0;
 const ROW_LINE: f32 = 17.0;
-/// The room of a time, and of one with its day.
-const TIME_WIDTH: f32 = 60.0;
-const TIME_WIDTH_DATED: f32 = 96.0;
+/// The least room of a time, in which how long it lasted fits under it.
+const TIME_WIDTH_MIN: f32 = 60.0;
+/// The room of the day before a time.
+const DAY_WIDTH: f32 = 48.0;
 /// The longest range whose times read to the second.
 const SECONDS_READ_MAX: u64 = 300;
 /// The part of a stretch shown each side of it, and the least, so its start can be seen.
@@ -221,12 +223,14 @@ impl LiveDashboard {
         let newest = window.first + window.span - 1;
         let dated = other_day(window.first, newest).is_some();
         let day = day_unnamed(window.first, newest);
+        let to_second = window.span <= SECONDS_READ_MAX;
+        let time_width = time_width(dated, to_second);
         let editing = self.edit().is_some();
         let shown = list.get(range.clone()).unwrap_or(&[]);
         let rows = range.zip(shown).map(|(index, happening)| {
             let seconds = happening.seconds.clone();
-            let time = clock_dated(seconds.start, day, window.span <= SECONDS_READ_MAX);
-            happened_row(index, happening, (time, dated))
+            let time = clock_dated(seconds.start, day, to_second);
+            happened_row(index, happening, (time, time_width))
                 .tab_stop(!editing)
                 .on_click(cx.listener(move |page, _, _, cx| page.happened_show(&seconds, cx)))
                 .into_any_element()
@@ -296,11 +300,23 @@ fn state_line(panel: &Panel, row: StateRow) -> Line {
     index.map_or_else(Line::default, |index| line(panel, index))
 }
 
-/// When it began and for how long, beside what it was. `dated` rows leave room for a day.
+/// The room of the widest time of the list, with its day where `dated`.
+fn time_width(dated: bool, to_second: bool) -> f32 {
+    let time = match (HourCycle::current(), to_second) {
+        (HourCycle::TwentyFour, false) => 48.0,
+        (HourCycle::TwentyFour, true) => 60.0,
+        (HourCycle::Twelve, false) => 62.0,
+        (HourCycle::Twelve, true) => 82.0,
+    };
+    let day = if dated { DAY_WIDTH } else { 0.0 };
+    TIME_WIDTH_MIN.max(day + time)
+}
+
+/// When it began and for how long, in `time_width`, beside what it was.
 fn happened_row(
     index: usize,
     happening: &Happening,
-    (time, dated): (String, bool),
+    (time, time_width): (String, f32),
 ) -> gpui::Stateful<Div> {
     let lasted = length_text(happening.seconds.end - happening.seconds.start);
     let label = format!(
@@ -350,7 +366,7 @@ fn happened_row(
         .child(
             div()
                 .flex_shrink_0()
-                .w(px(if dated { TIME_WIDTH_DATED } else { TIME_WIDTH }))
+                .w(px(time_width))
                 .child(time)
                 .child(lasted),
         )

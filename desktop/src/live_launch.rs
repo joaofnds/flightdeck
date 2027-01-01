@@ -130,6 +130,7 @@ fn run_install(installed: Installed, cx: &mut App) {
             objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
         },
     });
+    crate::hour_cycle::follow_mac(cx);
     collection::install(collector, cx);
     if let Some(preferences_path) = preferences_path {
         preferences::install(preferences_path, cx);

@@ -42,6 +42,7 @@ impl Plots {
             "redrawn_seconds": plotted.redrawn,
             "built": plotted.built,
             "on_screen": on_screen,
+            "times": content.labels.iter().map(|(_, label)| label).collect::<Vec<_>>(),
         }))
     }
 

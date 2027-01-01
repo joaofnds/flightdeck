@@ -11,6 +11,7 @@ mod descriptor_trial;
 mod diagnostics;
 #[cfg(any(test, feature = "automation"))]
 mod footprint;
+mod hour_cycle;
 mod large_blocks;
 mod live_bar_control;
 mod live_board;

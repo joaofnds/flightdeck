@@ -996,15 +996,16 @@ pub(crate) fn repeats_times(line: &Range<u64>, span: Span, width: f32) -> Vec<(f
         first: line.start,
         span: line.end - line.start,
     };
-    let mut ticks = time_ticks(line, width);
-    // The first keeps to the lane, whose edge is the module's.
-    if let Some((share, _)) = ticks.first_mut() {
-        *share = share.max(time_label_width("00:00") / 2.0 / width.max(1.0));
-    }
-    match span {
+    let ticks = time_ticks(line, width);
+    let mut times = match span {
         Span::Day => tick_labels(&ticks),
         Span::Week => tick_times(&ticks),
+    };
+    // The first keeps to the lane, whose edge is the module's.
+    if let Some((share, time)) = times.first_mut() {
+        *share = share.max(time_label_width(time) / 2.0 / width.max(1.0));
     }
+    times
 }
 
 /// The stretch counted over, and since when somebody recorded where that is later.

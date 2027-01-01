@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use gpui::{App, Entity, Modifiers, MouseButton, PlatformInput, Window, point, px, size};
 use serde_json::{Value, json};
 
+use crate::hour_cycle::HourCycle;
 use crate::live_board::WINDOW_SIZE_MIN;
 use crate::live_dashboard::{LiveDashboard, Move, StripPull};
 use crate::live_routes::ROUTES;
@@ -932,6 +933,7 @@ pub(crate) fn execute(
     match words.first().copied().unwrap_or("") {
         "state" => Ok(state(dashboard.read(cx), window, cx)),
         "reduce-motion" => execute_reduce_motion(word(words, 1)?, cx),
+        "hours" => execute_hours(word(words, 1)?, cx),
         "profile-resume" => {
             let enabled = dashboard.update(cx, |dashboard, _| dashboard.resume_metrics.enable());
             if enabled {
@@ -1004,6 +1006,18 @@ fn execute_reduce_motion(state: &str, cx: &mut App) -> Result<Value, String> {
         "off" => cx.set_reduce_motion(false),
         _ => return Err("reduce-motion takes on or off".into()),
     }
+    Ok(Value::Null)
+}
+
+fn execute_hours(hours: &str, cx: &mut App) -> Result<Value, String> {
+    let cycle = match hours {
+        "12" => HourCycle::Twelve,
+        "24" => HourCycle::TwentyFour,
+        "mac" => HourCycle::of_mac(),
+        _ => return Err("hours takes 12, 24 or mac".into()),
+    };
+    cycle.write();
+    cx.refresh_windows();
     Ok(Value::Null)
 }
 
@@ -1159,6 +1173,7 @@ const HELP: &[&str] = &[
     "profile-scroll X Y DELTA_Y",
     "profile-resume",
     "reduce-motion on|off",
+    "hours 12|24|mac",
     "range MINUTES",
     "range menu",
     "range input YYYY-MM-DD HH:MM:SS [±HHMM]",
@@ -1602,6 +1617,10 @@ fn state(dashboard: &LiveDashboard, window: &Window, cx: &App) -> Value {
         "renders": dashboard.renders,
         "plots": dashboard.plots.report(cx.background_executor().now()),
         "reduce_motion": crate::live_plot::motion_reduced(cx),
+        "hours": match HourCycle::current() {
+            HourCycle::Twelve => 12,
+            HourCycle::TwentyFour => 24,
+        },
     })
 }
 

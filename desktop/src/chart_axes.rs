@@ -3,6 +3,8 @@ use std::ops::Range;
 use gpui::{App, Hsla, Pixels, TextRun, Window, font, point, px, rgb};
 use num_traits::ToPrimitive;
 
+use crate::hour_cycle::HourCycle;
+
 /// The wall-clock seconds a live chart spans, from `first` for `span` seconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TimeWindow {
@@ -65,18 +67,40 @@ pub(crate) const TIME_LABEL_COLOR: u32 = crate::live_board::ink::LABEL;
 /// The room right of a plot. A label that needs more is left out rather than cut in half by the
 /// edge of its module.
 const TIME_LABEL_ROOM: f32 = crate::live_board::MODULE_PADDING - 4.0;
-/// A time label character's width as a share of its size, since a time is digits and colons.
+/// A time label character's width as a share of its size, since a time is mostly digits and colons.
 const TIME_GLYPH_WIDTH: f32 = 0.52;
 /// Where a time label's line starts below the plot.
 pub(crate) const TIME_LABEL_TOP: f32 = 8.5;
 pub(crate) const LABEL_LINE: f32 = 15.0;
-pub(crate) const TIME_LABEL_WIDTH: f32 = 60.0;
-/// The room a label with seconds takes, which is longer.
-const TIME_LABEL_WIDTH_SECONDS: f32 = 78.0;
-/// The room it takes in a plot too narrow for two at `TIME_LABEL_WIDTH_SECONDS`.
-const TIME_LABEL_WIDTH_SECONDS_CLOSE: f32 = 65.0;
-/// The room a label without seconds takes in a plot too narrow for two at `TIME_LABEL_WIDTH`.
-const TIME_LABEL_WIDTH_CLOSE: f32 = 40.0;
+/// The room time labels take, the space between them included.
+struct LabelRoom {
+    minutes: f32,
+    /// What one without seconds takes in a plot too narrow for two at `minutes`.
+    minutes_close: f32,
+    seconds: f32,
+    /// What one with seconds takes in a plot too narrow for two at `seconds`.
+    seconds_close: f32,
+}
+
+impl LabelRoom {
+    const fn of(cycle: HourCycle) -> Self {
+        match cycle {
+            HourCycle::TwentyFour => Self {
+                minutes: 60.0,
+                minutes_close: 40.0,
+                seconds: 78.0,
+                seconds_close: 65.0,
+            },
+            HourCycle::Twelve => Self {
+                minutes: 74.0,
+                minutes_close: 58.0,
+                seconds: 96.0,
+                seconds_close: 80.0,
+            },
+        }
+    }
+}
+
 /// The labels under any plot with room for them, since one alone gives no scale.
 const LABELS_MIN: u64 = 2;
 const LABELS_MAX: f32 = 16.0;
@@ -111,7 +135,7 @@ const TIME_INTERVALS: [u64; 26] = [
 ];
 
 pub(crate) fn time_label_width(label: &str) -> f32 {
-    let characters = u16::try_from(label.len()).map_or(f32::MAX, f32::from);
+    let characters = u16::try_from(label.chars().count()).map_or(f32::MAX, f32::from);
     characters * TIME_LABEL_SIZE * TIME_GLYPH_WIDTH
 }
 
@@ -197,7 +221,7 @@ pub(crate) fn tick_label(second: u64, interval: u64) -> String {
     if interval >= DAY || midnight {
         return day_month(&parts);
     }
-    clock_text(&parts, !interval.is_multiple_of(60))
+    clock_text(&parts, !interval.is_multiple_of(60), HourCycle::current())
 }
 
 /// Picks the tick interval that gives each label the room its length takes, aligned to local time,
@@ -219,22 +243,27 @@ pub fn time_ticks(time: TimeWindow, width: f32) -> Vec<(f32, u64)> {
 /// The seconds between two ticks of a chart `width` wide over `span` seconds, which leave each
 /// label its room.
 pub(crate) fn tick_seconds(span: u64, width: f32) -> u64 {
+    tick_seconds_in(span, width, HourCycle::current())
+}
+
+fn tick_seconds_in(span: u64, width: f32, cycle: HourCycle) -> u64 {
+    let room = LabelRoom::of(cycle);
     let every = |label: f32| time_interval(span, width, label);
     // A window of just as many intervals may begin and end on a tick, whose labels its ends leave
     // out.
     let scaled = |interval: u64| span > LABELS_MIN * interval;
-    let interval = every(TIME_LABEL_WIDTH);
+    let interval = every(room.minutes);
     if interval.is_multiple_of(60) {
         // Labels without seconds are short enough to stand closer.
-        let close = every(TIME_LABEL_WIDTH_CLOSE);
+        let close = every(room.minutes_close);
         let keeps = scaled(interval) || !close.is_multiple_of(60);
         return if keeps { interval } else { close };
     }
-    let apart = every(TIME_LABEL_WIDTH_SECONDS);
+    let apart = every(room.seconds);
     if scaled(apart) {
         return apart;
     }
-    let close = every(TIME_LABEL_WIDTH_SECONDS_CLOSE);
+    let close = every(room.seconds_close);
     if span / close >= LABELS_MIN {
         close
     } else {
@@ -280,13 +309,17 @@ fn number_u64(value: u64) -> f32 {
     number
 }
 
-/// Local wall-clock time of `second`, as HH:MM or HH:MM:SS.
+/// Local wall-clock time of `second`, as `13:05` or `1:05 PM`, or to the second.
 #[must_use]
 pub fn clock(second: u64, seconds: bool) -> String {
+    clock_in(second, seconds, HourCycle::current())
+}
+
+fn clock_in(second: u64, seconds: bool, cycle: HourCycle) -> String {
     let Some(parts) = local_parts(second) else {
         return "Unavailable".into();
     };
-    clock_text(&parts, seconds)
+    clock_text(&parts, seconds, cycle)
 }
 
 /// The same with its day before it where that is not `today`'s, as in `28 Dec 13:05`.
@@ -295,14 +328,28 @@ pub(crate) fn clock_dated(second: u64, today: u64, seconds: bool) -> String {
     other_day(second, today).map_or_else(|| time.clone(), |day| format!("{day} {time}"))
 }
 
-fn clock_text(parts: &libc::tm, seconds: bool) -> String {
-    if seconds {
-        format!(
-            "{:02}:{:02}:{:02}",
-            parts.tm_hour, parts.tm_min, parts.tm_sec
-        )
+fn clock_text(parts: &libc::tm, seconds: bool, cycle: HourCycle) -> String {
+    let minutes = if seconds {
+        format!("{:02}:{:02}", parts.tm_min, parts.tm_sec)
     } else {
-        format!("{:02}:{:02}", parts.tm_hour, parts.tm_min)
+        format!("{:02}", parts.tm_min)
+    };
+    match cycle {
+        HourCycle::TwentyFour => format!("{:02}:{minutes}", parts.tm_hour),
+        HourCycle::Twelve => {
+            let hour = (parts.tm_hour + 11) % 12 + 1;
+            format!("{hour}:{minutes}{}", half(parts.tm_hour))
+        }
+    }
+}
+
+/// What follows a time of twelve hours, `hour` of which have passed since midnight, with the narrow
+/// space macOS writes before it, at which no line breaks.
+const fn half(hour: i32) -> &'static str {
+    if hour < 12 {
+        "\u{202f}AM"
+    } else {
+        "\u{202f}PM"
     }
 }
 
@@ -323,27 +370,40 @@ const OFFSETS_MAX: u64 = DAY;
 /// The times the wall seconds `seconds` start and end at, to the second where `to_second`. The end
 /// is when the last of them ends, so the two lie as far apart as the interval is long, and typing
 /// them asks for the same seconds. A day is named where it is not `today`'s, and both where the
-/// interval crosses midnight.
-fn interval_ends(seconds: &Range<u64>, today: u64, to_second: bool) -> [String; 2] {
+/// interval crosses midnight. The half of a day both times are of is said once, after the second.
+fn interval_ends(
+    seconds: &Range<u64>,
+    today: u64,
+    to_second: bool,
+    cycle: HourCycle,
+) -> [String; 2] {
     let Range { start, end } = *seconds;
     let end_day = other_day(end, start);
     let start_day = other_day(start, if end_day.is_some() { end } else { today });
     let offset = |second| local_parts(second).map(|parts| parts.tm_gmtoff);
     let changed = end - start <= OFFSETS_MAX && offset(start) != offset(end);
+    let half_of = |second| local_parts(second).map(|parts| half(parts.tm_hour));
+    let one_half = end_day.is_none() && !changed && half_of(start) == half_of(end);
 
-    [(start, start_day), (end, end_day)].map(|(second, day)| {
-        let time = clock(second, to_second);
+    let mut ends = [(start, start_day), (end, end_day)].map(|(second, day)| {
+        let time = clock_in(second, to_second, cycle);
         let time = day.map_or_else(|| time.clone(), |day| format!("{day} {time}"));
         match offset(second).filter(|_| changed) {
             Some(offset) => format!("{time} {}", utc_offset(offset)),
             None => time,
         }
-    })
+    });
+    if let Some(half) = half_of(start).filter(|_| one_half) {
+        // A time of twenty-four hours never ends with it.
+        ends[0].truncate(ends[0].trim_end_matches(half).len());
+    }
+    ends
 }
 
 /// The times the wall seconds `seconds` start and end at in a sentence, whose reader knows the day.
 pub(crate) fn interval_text(seconds: &Range<u64>) -> String {
-    interval_ends(seconds, seconds.start, ends_to_second(seconds)).join(" to ")
+    let to_second = ends_to_second(seconds);
+    interval_ends(seconds, seconds.start, to_second, HourCycle::current()).join(" to ")
 }
 
 /// The same for a reader who takes every time for one of `today` unless told.
@@ -359,12 +419,11 @@ pub(crate) fn interval_dated(seconds: &Range<u64>, today: u64) -> String {
 
 /// The name of the wall seconds `seconds` where a range or a menu says them.
 pub(crate) fn span_text(seconds: &Range<u64>, today: u64) -> String {
-    stretch_text(
-        seconds.start,
-        Some(seconds.end),
-        today,
-        ends_to_second(seconds),
-    )
+    span_text_in(seconds, today, HourCycle::current())
+}
+
+pub(crate) fn span_text_in(seconds: &Range<u64>, today: u64, cycle: HourCycle) -> String {
+    interval_ends(seconds, today, ends_to_second(seconds), cycle).join(" – ")
 }
 
 /// The wall second the local day of `second` began at.
@@ -406,7 +465,7 @@ pub(crate) fn stretch_text(first: u64, end: Option<u64>, today: u64, seconds: bo
     let Some(end) = end else {
         return format!("{} – now", clock_dated(first, today, seconds));
     };
-    interval_ends(&(first..end), today, seconds).join(" – ")
+    interval_ends(&(first..end), today, seconds, HourCycle::current()).join(" – ")
 }
 
 /// About when something began that still goes on at `now`, as a person says it: the hour where that
@@ -567,6 +626,56 @@ mod tests {
         assert_eq!(text(None, noon + DAY), format!("{day} 12:00 – now"));
     }
 
+    /// The local second `hours` and `minutes` into a day in December without a clock change.
+    fn december(hours: u64, minutes: u64) -> u64 {
+        day_start(1_798_000_000) + hours * 3_600 + minutes * 60
+    }
+
+    #[test]
+    fn twelve_hours_are_written_as_the_mac_writes_them() {
+        // Goal: a reader whose Mac shows 1:05 PM reads that here too. Method: write a time of each
+        // half of the day, both twelves and one to the second.
+        let text = |hours, minutes, seconds| {
+            clock_in(december(hours, minutes), seconds, HourCycle::Twelve)
+        };
+
+        assert_eq!(text(13, 5, false), "1:05\u{202f}PM");
+        assert_eq!(text(9, 30, false), "9:30\u{202f}AM");
+        assert_eq!(text(0, 7, false), "12:07\u{202f}AM");
+        assert_eq!(text(12, 0, false), "12:00\u{202f}PM");
+        assert_eq!(text(23, 59, true), "11:59:00\u{202f}PM");
+    }
+
+    #[test]
+    fn a_stretch_within_one_half_of_a_day_says_it_once() {
+        // Goal: a stretch reads as a person writes it, and never leaves a time of the other half
+        // unsaid. Method: name the ends of a stretch of an afternoon, of one over noon and of one
+        // over midnight, and those of the afternoon in twenty-four hours.
+        let ends = |first, end, cycle| {
+            interval_ends(&(first..end), december(0, 0), false, cycle).join(" – ")
+        };
+        let twelve = |first, end| ends(first, end, HourCycle::Twelve);
+        let next = other_day(december(24, 0), december(0, 0)).expect("it is the day after");
+        let day = other_day(december(0, 0), december(24, 0)).expect("it is the day before");
+
+        assert_eq!(
+            twelve(december(13, 5), december(13, 20)),
+            "1:05 – 1:20\u{202f}PM"
+        );
+        assert_eq!(
+            twelve(december(11, 50), december(12, 5)),
+            "11:50\u{202f}AM – 12:05\u{202f}PM"
+        );
+        assert_eq!(
+            twelve(december(13, 0), december(25, 0)),
+            format!("{day} 1:00\u{202f}PM – {next} 1:00\u{202f}AM")
+        );
+        assert_eq!(
+            ends(december(13, 5), december(13, 20), HourCycle::TwentyFour),
+            "13:05 – 13:20"
+        );
+    }
+
     /// Checks what `since_text` says of `hours` and `minutes` on the local day `days` days before
     /// Tuesday 1 December, on which it is noon.
     fn since(days: u64, (hours, minutes): (u64, u64), said: &str) {
@@ -712,6 +821,22 @@ mod tests {
         for width in (150_u16..1_200).map(f32::from) {
             let ticks = time_ticks(time, width);
             assert!((ticks[1].0 - ticks[0].0) * width >= label * 1.4, "{width}");
+        }
+    }
+
+    #[test]
+    fn labels_of_twelve_hours_stand_clear_of_each_other() {
+        // Goal: a longer time never runs into the next. Method: space a minute's, a quarter hour's
+        // and a day's ticks under every width a plot has, and compare the widest label each has
+        // with the room it gets. 12:08:38 AM is 65.4 points wide at this size and 12:08 AM 48.1,
+        // as AppKit measured them on macOS 27.3.
+        for (span, label) in [(60, 65.4), (900, 48.1), (DAY, 48.1)] {
+            for width in (150_u16..1_200).map(f32::from) {
+                let interval = tick_seconds_in(span, width, HourCycle::Twelve);
+                let apart = number_u64(interval) / number_u64(span) * width;
+
+                assert!(apart >= label + 8.0, "{label} in {apart} of {width}");
+            }
         }
     }
 

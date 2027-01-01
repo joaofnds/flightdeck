@@ -1,5 +1,6 @@
 use super::{Asked, asked_range};
-use crate::chart_axes::{interval_dated, span_text};
+use crate::chart_axes::{interval_dated, span_text, span_text_in};
+use crate::hour_cycle::HourCycle;
 use crate::live_time_navigation::local_second;
 
 /// A Tuesday at 14:20:30, away from any clock change.
@@ -10,7 +11,12 @@ fn at(text: &str) -> u64 {
 }
 
 fn asked(text: &str) -> Result<Asked, String> {
-    asked_range(text, at(NOW))
+    asked_range(text, at(NOW), HourCycle::TwentyFour)
+}
+
+/// The same where the Mac writes twelve hours.
+fn asked_of_twelve(text: &str) -> Result<Asked, String> {
+    asked_range(text, at(NOW), HourCycle::Twelve)
 }
 
 /// The seconds from `first` until `end`, as two clock readings bound them.
@@ -50,6 +56,65 @@ fn the_ends_a_range_is_named_by_ask_for_it_again() {
 
         assert_eq!(asked(&name), Ok(between(first, end)), "{name}");
     }
+}
+
+#[test]
+fn the_ends_a_range_is_named_by_in_twelve_hours_ask_for_it_again() {
+    // Goal: as above, where the two times say their half of the day once. Method: the same over an
+    // afternoon, noon, a midnight and an earlier day, read by a Mac of either clock.
+    for (first, end) in [
+        ("2026-12-22 13:05:00", "2026-12-22 13:20:00"),
+        ("2026-12-22 11:50:00", "2026-12-22 12:05:00"),
+        ("2026-12-22 01:05:05", "2026-12-22 01:07:35"),
+        ("2026-12-20 13:00:00", "2026-12-20 14:00:00"),
+        ("2026-12-20 23:00:00", "2026-12-21 01:00:00"),
+    ] {
+        let name = span_text_in(&(at(first)..at(end)), at(NOW), HourCycle::Twelve);
+
+        assert_eq!(asked_of_twelve(&name), Ok(between(first, end)), "{name}");
+        assert_eq!(asked(&name), Ok(between(first, end)), "{name}");
+    }
+}
+
+macro_rules! rows_of_twelve {
+    ($($name:ident: $text:expr => $asked:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: a reader whose Mac writes twelve hours types a time as they read it, and
+                // need not say which half of the day it is of. Method: read such words at 14:20:30
+                // on a Tuesday.
+                assert_eq!(asked_of_twelve($text), $asked);
+            }
+        )*
+    };
+}
+
+rows_of_twelve! {
+    reads_a_time_of_either_half_as_the_latest_that_has_passed:
+        "1:05" => Ok(Asked::At(at("2026-12-22 13:05:00")));
+    reads_a_time_whose_afternoon_is_still_to_come_as_the_morning:
+        "9:00" => Ok(Asked::At(at("2026-12-22 09:00:00")));
+    reads_since_a_time_of_either_half:
+        "since 1:00" => Ok(Asked::Past(at(NOW) - at("2026-12-22 13:00:00") + 1));
+    reads_two_times_of_either_half:
+        "1:00 - 2:10" => Ok(between("2026-12-22 13:00:00", "2026-12-22 14:10:00"));
+    reads_two_times_of_either_half_over_noon:
+        "11:00 - 1:00" => Ok(between("2026-12-22 11:00:00", "2026-12-22 13:00:00"));
+    reads_twelve_as_noon_where_it_has_passed:
+        "12:00 - 1:00" => Ok(between("2026-12-22 12:00:00", "2026-12-22 13:00:00"));
+    reads_a_half_said_once:
+        "1:00 - 2:10 am" => Ok(between("2026-12-22 01:00:00", "2026-12-22 02:10:00"));
+    reads_a_half_said_first:
+        "11 pm - 1:00" => Ok(between("2026-12-21 23:00:00", "2026-12-22 01:00:00"));
+    reads_an_hour_with_its_zero_as_written:
+        "01:05" => Ok(Asked::At(at("2026-12-22 01:05:00")));
+    reads_an_hour_past_twelve_as_written:
+        "13:05" => Ok(Asked::At(at("2026-12-22 13:05:00")));
+    reads_the_times_of_two_days_as_written:
+        "sun 9:00 - mon 10:00" => Ok(between("2026-12-20 09:00:00", "2026-12-21 10:00:00"));
+    follows_the_mac_where_the_end_is_still_to_come_in_twelve_hours:
+        "today 1:00 - 3:00" => Ok(Asked::Past(at(NOW) - at("2026-12-22 13:00:00") + 1));
 }
 
 #[test]

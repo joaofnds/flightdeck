@@ -54,6 +54,7 @@ const COMMANDS: &[&str] = &[
     "help",
     "hold",
     "hold-highest",
+    "hours",
     "hover",
     "hovers",
     "inspect",

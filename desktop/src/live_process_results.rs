@@ -17,6 +17,7 @@ use crate::chart_axes::{
     stretch_text, tick_labels, time_ticks,
 };
 use crate::charts::paint_time_grid;
+use crate::hour_cycle::HourCycle;
 use crate::live_board::ink;
 use crate::live_board_bar::day_unnamed;
 use crate::live_board_table::rows_fade;
@@ -39,9 +40,6 @@ const ROW_PADDING: f32 = 12.0;
 const NAME_HEIGHT: f32 = 18.0;
 const PID_WIDTH: f32 = 52.0;
 const USE_WIDTH: f32 = 88.0;
-const SEEN_WIDTH: f32 = 150.0;
-/// Room for a day before each of the two times.
-const SEEN_DAYS_WIDTH: f32 = 190.0;
 const RAN_HEIGHT: f32 = 6.0;
 const RAN_WIDTH_MIN: f32 = 2.0;
 /// The name the parts of a row share, so Details shows while the pointer is anywhere on it.
@@ -294,11 +292,13 @@ fn result_seen_days(searched: TimeWindow) -> bool {
     other_day(searched.first, searched.first + searched.span - 1).is_some()
 }
 
+/// The room of two times to the second, or of two to the minute each with its day.
 fn result_seen_width(searched: TimeWindow) -> f32 {
-    if result_seen_days(searched) {
-        SEEN_DAYS_WIDTH
-    } else {
-        SEEN_WIDTH
+    match (HourCycle::current(), result_seen_days(searched)) {
+        (HourCycle::TwentyFour, false) => 150.0,
+        (HourCycle::TwentyFour, true) => 190.0,
+        (HourCycle::Twelve, false) => 170.0,
+        (HourCycle::Twelve, true) => 226.0,
     }
 }
 

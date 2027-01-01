@@ -4,6 +4,7 @@ use gpui::Context;
 
 use super::{LiveDashboard, Pinning};
 use crate::chart_axes::TimeWindow;
+use crate::hour_cycle::HourCycle;
 use crate::live_hover::Target;
 use crate::range_words::{Asked, asked_range};
 use crate::time_range::{Range, SHORTEST_SECONDS, grown_seconds};
@@ -433,7 +434,7 @@ impl LiveDashboard {
         let (Some(oldest), Some(newest)) = (self.oldest_second(), self.newest_second()) else {
             return Err("The recording holds no reading yet.".into());
         };
-        let asked = asked_range(words, newest)?;
+        let asked = asked_range(words, newest, HourCycle::current())?;
         match asked {
             Asked::Between { last: second, .. } | Asked::At(second) if second < oldest => {
                 let start = crate::chart_axes::clock(oldest, true);

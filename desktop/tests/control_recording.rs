@@ -746,6 +746,42 @@ mod automation {
     }
 
     #[test]
+    fn a_graph_writes_its_times_in_the_hours_asked_for() {
+        // Goal: a graph already drawn takes the hours its reader turned to, and a recording nobody
+        // asked otherwise reads the same on every Mac.
+        // Method: read the times under the processor's graph as they come, in twelve hours and in
+        // twenty-four again. A time of twelve hours ends with the half of its day.
+        let recording = stated("control-hours");
+        let asked = [
+            "hold 6001",
+            "state",
+            "hours 12",
+            "state",
+            "hours 24",
+            "state",
+        ];
+
+        let output = control(&recording, &asked);
+
+        assert_eq!(std::str::from_utf8(&output.stderr), Ok(""));
+        let replies = replies(&output);
+        let [first, twelve, back] = [1, 3, 5].map(|place| {
+            let state = &replies[place]["result"];
+            let times = state["plots"]["charts"]["board-cpu"]["times"].clone();
+            (
+                state["hours"].clone(),
+                serde_json::from_value::<Vec<String>>(times).unwrap(),
+            )
+        });
+        let halved = |time: &String| time.ends_with(['M']) && time.contains('\u{202f}');
+        assert_eq!([&first.0, &twelve.0], [24, 12]);
+        assert!(!first.1.iter().any(halved), "{:?}", first.1);
+        assert!(!twelve.1.is_empty());
+        assert!(twelve.1.iter().all(halved), "{:?}", twelve.1);
+        assert_eq!(first, back);
+    }
+
+    #[test]
     fn a_recording_reports_a_command_the_pages_refuse() {
         // Goal: a check learns from the exit status that a command was refused, as it does from a
         // running app, and still gets the replies of the commands around it.

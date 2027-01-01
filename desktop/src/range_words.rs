@@ -1,8 +1,11 @@
 //! The range a reader types, such as `2h`, `14:00 - 15:30` or `yesterday`.
 
+use std::cmp::Reverse;
+
 use recording_files::retention::RetentionPeriod;
 
 use crate::chart_axes::local_parts;
+use crate::hour_cycle::HourCycle;
 use crate::live_time_navigation::local_second;
 
 const DAY_SECONDS: u64 = 86_400;
@@ -35,7 +38,8 @@ const MONTH_NAMES: [&str; 12] = [
     "december",
 ];
 const MIDNIGHT: &str = "00:00:00";
-const EXAMPLES: &str = "Try 2h, 14:00 - 15:30, since 8:00 or yesterday.";
+/// Words a reader of either clock would type.
+const EXAMPLES: &str = "Try 2h, 9:00 - 10:30, since 8:00 or yesterday.";
 const TWO_DAYS: &str = "Name both days, as in 28 dec - 29 dec.";
 const TOO_LONG: &str = "No recording is that long.";
 
@@ -56,8 +60,9 @@ pub(crate) enum Asked {
 }
 
 /// What `text` asks for while the recording's newest second is `newest`. A time without a day is
-/// the latest that has passed, since the recording holds nothing later.
-pub(crate) fn asked_range(text: &str, newest: u64) -> Result<Asked, String> {
+/// the latest that has passed, since the recording holds nothing later. So is one that may be of
+/// either half of the day, as `1:05` may for a reader whose Mac counts the hours by `cycle`.
+pub(crate) fn asked_range(text: &str, newest: u64, cycle: HourCycle) -> Result<Asked, String> {
     let text = text.trim().to_lowercase();
     if let "all" | "everything" | "whole recording" = text.as_str() {
         return Ok(Asked::Everything);
@@ -67,7 +72,7 @@ pub(crate) fn asked_range(text: &str, newest: u64) -> Result<Asked, String> {
         .or_else(|| text.strip_prefix("from "))
         && split(start).is_none()
     {
-        return since(latest(&Moment::of(start)?, newest)?, newest);
+        return since(latest_reading(start, newest, cycle)?, newest);
     }
     if let Ok(day) = Moment::of(&text)
         && day.clock.is_none()
@@ -89,8 +94,19 @@ pub(crate) fn asked_range(text: &str, newest: u64) -> Result<Asked, String> {
         return second.map(Asked::At).ok_or(TOO_LONG.into());
     }
     match split(text.strip_prefix("from ").unwrap_or(&text)) {
-        Some((start, end)) => between(start, end, newest),
-        None => Ok(Asked::At(latest(&Moment::of(&text)?, newest)?)),
+        Some((start, end)) => between(start, end, newest, cycle),
+        None => Ok(Asked::At(latest_reading(&text, newest, cycle)?)),
+    }
+}
+
+/// The latest second at or before `newest` that `text` names.
+fn latest_reading(text: &str, newest: u64, cycle: HourCycle) -> Result<u64, String> {
+    let moment = Moment::of(text)?;
+    let second = latest(&moment, newest);
+    let other = moment.other_half().filter(|_| cycle == HourCycle::Twelve);
+    match other.map(|other| latest(&other, newest)) {
+        Some(Ok(other)) => Ok(second.map_or(other, |second| second.max(other))),
+        Some(Err(_)) | None => second,
     }
 }
 
@@ -121,9 +137,9 @@ fn until(first: u64, end: u64, newest: u64) -> Result<Asked, String> {
     })
 }
 
-fn between(start: &str, end: &str, newest: u64) -> Result<Asked, String> {
+fn between(start: &str, end: &str, newest: u64, cycle: HourCycle) -> Result<Asked, String> {
     if end.trim() == "now" {
-        return since(latest(&Moment::of(start)?, newest)?, newest);
+        return since(latest_reading(start, newest, cycle)?, newest);
     }
     let (start, end) = (Moment::of(start), Moment::of(end));
     // The 12 of `dec 10 - 12` and the 10 of `10 - 12 dec` may be a day or a time.
@@ -131,19 +147,54 @@ fn between(start: &str, end: &str, newest: u64) -> Result<Asked, String> {
         return Err(TWO_DAYS.into());
     }
     let (start, end) = (start?, end?);
+    // Where one of the two says its half, as in `1:05 - 1:20 pm`, the other may be of either.
+    let said = [&start, &end].map(|moment| moment.half == Half::Said);
+    let either = cycle == HourCycle::Twelve || said.contains(&true);
+    let one_day = start.day.is_none() || end.day.is_none();
+    let other = |moment: &Moment| moment.other_half().filter(|_| either && one_day);
+    let (starts, ends) = ([other(&start), Some(start)], [other(&end), Some(end)]);
+
+    let starts = starts.iter().flatten();
+    let pairs = starts.flat_map(|start| ends.iter().flatten().map(move |end| (start, end)));
+    let mut read: Vec<_> = pairs
+        .map(|(start, end)| between_moments(start, end, newest))
+        .collect();
+    let asked = read.iter().flatten();
+    match asked.min_by_key(|read| (read.length, Reverse(read.last))) {
+        Some(shortest) => Ok(shortest.asked),
+        // The last is of the words as they stand.
+        None => read.pop().ok_or(EXAMPLES)?.map(|read| read.asked),
+    }
+}
+
+/// One way to read the two ends of a range.
+struct Between {
+    asked: Asked,
+    length: u64,
+    last: u64,
+}
+
+/// The seconds from `start` to `end`, as many of them as have passed.
+fn between_moments(start: &Moment, end: &Moment, newest: u64) -> Result<Between, String> {
     let clock = end.clock.as_deref().filter(|_| end.day.is_none());
     let (first, end) = if let (Some(_), Some(clock)) = (&start.day, clock) {
-        let first = latest(&start, newest)?;
+        let first = latest(start, newest)?;
         (first, following(clock, first)?)
     } else {
-        let last = latest(&end, newest)?;
+        let last = latest(end, newest)?;
         let end = match end.clock {
             Some(_) => last,
             None => following(MIDNIGHT, last)?,
         };
-        (latest(&start, start.bound(end, newest))?, end)
+        (latest(start, start.bound(end, newest))?, end)
     };
-    until(first, end, newest)
+    let asked = until(first, end, newest)?;
+    let last = (end - 1).min(newest);
+    Ok(Between {
+        asked,
+        length: last - first + 1,
+        last,
+    })
 }
 
 /// Whether words name a day without a time of it.
@@ -213,8 +264,21 @@ struct Moment {
     /// The time as `HH:MM:SS`, with the offset from UTC a repeated time needs. None where the
     /// words name a day alone.
     clock: Option<String>,
+    half: Half,
 }
 
+/// What words say of the half of the day a time is of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Half {
+    /// They end with `am` or `pm`.
+    Said,
+    /// It may be either for a reader who counts twelve hours, as `1:05` may.
+    Open,
+    /// The hour tells it, as in `01:05` and `13:05`, or they name no time.
+    Told,
+}
+
+#[derive(Clone)]
 enum Day {
     Date(String),
     /// The latest day of this month and number, as `MM-DD`.
@@ -236,6 +300,7 @@ impl Moment {
                 return Ok(Self {
                     day: Some(day),
                     clock: None,
+                    half: Half::Told,
                 });
             }
             Some((day, rest)) => (Some(day), rest),
@@ -243,26 +308,42 @@ impl Moment {
         };
         let mut words = words.iter().copied();
         let time = words.next().ok_or(EXAMPLES)?;
-        let mut clock = None;
+        let mut said = None;
         let mut offset = None;
         for word in words {
             match word {
-                "am" | "pm" if clock.is_none() => clock = Some(clock_text(time, Some(word))?),
+                "am" | "pm" if said.is_none() => said = Some(word),
                 _ if offset.is_none() && word.starts_with(['+', '-']) => offset = Some(word),
                 _ => return Err(EXAMPLES.into()),
             }
         }
-        let clock = match clock {
-            Some(clock) => clock,
-            None => clock_text(time, None)?,
+        let clock = clock_text(time, said)?;
+        let half = if said.is_some() || time.ends_with('m') {
+            Half::Said
+        } else if !time.starts_with('0') && hour_of(&clock).is_some_and(|hour| hour <= 12) {
+            Half::Open
+        } else {
+            Half::Told
         };
 
         Ok(Self {
             day,
+            half,
             clock: Some(match offset {
                 Some(offset) => format!("{clock} {offset}"),
                 None => clock,
             }),
+        })
+    }
+
+    /// The same time in the other half of the day, where the words leave open which it is of.
+    fn other_half(&self) -> Option<Self> {
+        let clock = self.clock.as_ref().filter(|_| self.half == Half::Open)?;
+        let hour = (hour_of(clock)? + 12) % 24;
+        Some(Self {
+            day: self.day.clone(),
+            clock: Some(format!("{hour:02}{}", clock.get(2..)?)),
+            half: Half::Told,
         })
     }
 
@@ -327,6 +408,11 @@ impl Day {
             .position(|name| word == *name || Some(word) == name.get(..3))?;
         i32::try_from(index).ok().map(Self::Weekday)
     }
+}
+
+/// The hour `clock` starts with, which counts from midnight.
+fn hour_of(clock: &str) -> Option<u8> {
+    clock.get(..2)?.parse().ok()
 }
 
 /// `time` as `HH:MM:SS`, where `half` is the half of the day a twelve-hour time names.

@@ -23,6 +23,7 @@ use crate::charts::picture::{Bitmap, LayerPicture, Spaces, WindowPicture};
 use crate::charts::redrawn::redrawn;
 use crate::charts::{self, Scale};
 use crate::data::Panel;
+use crate::hour_cycle::HourCycle;
 use crate::live_board::{MODULE_RADIUS, ink};
 
 #[path = "live_plot_drawing.rs"]
@@ -560,6 +561,8 @@ struct Plotted {
     panel: Rc<Panel>,
     look: Look,
     measure: Measure,
+    /// The hours its times are written in.
+    hours: HourCycle,
     content: Arc<Content>,
     /// What the chart showed when `content` was built.
     view: View,
@@ -964,6 +967,7 @@ impl Plots {
         let measure = Measure::of(shown.size.width, self.scale, edge.window.span);
         let view = edge.view();
         let look = shown.look;
+        let hours = HourCycle::current();
         let every_seconds = tick_seconds(edge.window.span, f32::from(shown.size.width));
         let panel = shown.panel.reached();
         let content = |strip: Strip| Content::of((panel, look), (strip, &view), every_seconds);
@@ -971,7 +975,8 @@ impl Plots {
         let strip = Strip::around(&view.seconds, size);
 
         let alike = |last: &&mut Plotted| {
-            (last.measure, last.look) == (measure, look) && last.content.strip.draws_alike(strip)
+            (last.measure, last.look, last.hours) == (measure, look, hours)
+                && last.content.strip.draws_alike(strip)
         };
         if let Some(last) = last.as_mut().filter(alike)
             && last.stays(shown, &view, content)
@@ -986,6 +991,7 @@ impl Plots {
             panel: Rc::clone(&shown.panel),
             look,
             measure,
+            hours,
             content: Arc::new(content(strip)),
             view: view.clone(),
             pictures: Rc::new(Pictures {
