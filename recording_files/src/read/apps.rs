@@ -970,8 +970,7 @@ impl RankedOwners {
     ) -> Result<Self, ReadError> {
         let kind = ranking.kind();
         let mut totals = SpanTotals::default();
-        let mut ranked: Vec<RankedOwner> = Vec::new();
-        let mut places = BTreeMap::new();
+        let mut ranks = Ranks::default();
         let mut losses = Losses::default();
         let files = stretches.into_iter().flat_map(|(files, seconds)| {
             let files = files.into_iter();
@@ -995,27 +994,9 @@ impl RankedOwners {
             if taken.is_empty() || !file.add_totals(&taken, tick, &mut totals)? {
                 continue;
             }
-            // A file the range holds whole ranks each owner by its summary over the file.
-            let whole = tick.is_none() && taken.len() == file.points.len() && !file.whole.is_none();
-            let mut next = 0;
-            for (index, key) in file.keys.iter().enumerate() {
-                let mut place = None;
-                let mut rank = |summary: &AppSummary| {
-                    let place = *place
-                        .get_or_insert_with(|| of_place(&mut ranked, &mut places, (key, next)));
-                    let owner = &mut ranked[place];
-                    owner.summary.merge(kind, summary)
-                };
-                if whole {
-                    if let Some(summary) = file.whole.get(index)? {
-                        rank(&summary)?;
-                    }
-                } else {
-                    file.owner_readings(index, taken.clone(), tick, |_, summary| rank(summary))?;
-                }
-                next = place.map_or(next, |place| place.strict_add(1));
-            }
+            ranks.add(kind, file, (taken, tick))?;
         }
+        let mut ranked = ranks.owners;
         of_sort(kind, totals, &mut ranked);
         let mut evidence = losses.total()?;
         for owner in &mut ranked {
@@ -1135,68 +1116,122 @@ pub(super) fn stretch_means_of<'a>(
         }
     }
 
-    let mut reads: BTreeMap<&(KeyKind, Vec<u8>), StretchRead> = BTreeMap::new();
+    let mut places = OwnerPlaces::default();
+    let mut reads: Vec<StretchRead> = Vec::new();
     for file in files {
         let taken = file.taken(seconds);
         if taken.is_empty() {
             continue;
         }
+        // The stretch of each point taken and the seconds to count of it. A span longer than a
+        // stretch may have read all of its sum within one.
+        let stretches: Vec<(u64, u64)> = (file.points[taken.clone()].iter())
+            .map(stretch_of)
+            .map(|stretch| (stretch, held[&stretch].clamp(1, stretch_seconds)))
+            .collect();
         for (index, key) in file.keys.iter().enumerate() {
-            let mut last = reads.remove(key);
+            let mut place = None;
             file.owner_readings(index, taken.clone(), None, |point, summary| {
-                let stretch = stretch_of(&file.points[point]);
-                let before = last.as_ref();
+                let (stretch, read_seconds) = stretches[point.strict_sub(taken.start)];
+                let place = *place.get_or_insert_with(|| places.of(key));
+                let before = reads.get(place);
                 let sum = match before.filter(|before| before.stretch == stretch) {
                     Some(before) => before.sum.checked_add(summary.sum).ok_or(Refusal)?,
                     None => summary.sum,
                 };
-                // A span longer than a stretch may have read all of its sum within one.
-                let read_seconds = held[&stretch].clamp(1, stretch_seconds);
                 let mean = f64_from_i64(sum) / f64_from_u64(read_seconds);
-                last = Some(StretchRead {
+                let read = StretchRead {
                     stretch,
                     sum,
                     highest: before.map_or(mean, |before| before.highest.max(mean)),
-                });
+                };
+                if place == reads.len() {
+                    reads.push(read);
+                } else {
+                    reads[place] = read;
+                }
                 Ok(())
             })?;
-            if let Some(last) = last {
-                reads.insert(key, last);
-            }
         }
     }
-    let reads = reads.into_iter();
-    Ok(reads
+    let owners = places.keys.into_iter().zip(reads);
+    Ok(owners
         .map(|(key, read)| (key.clone(), read.highest))
         .collect())
 }
 
-/// The place in `ranked` of the owner `key`, which `places` holds by key, added where it holds
-/// none. Files name nearly the same owners in the same order, so all but a few stand at `likely`,
-/// the place after the last one, and need no search.
-fn of_place<'a>(
-    ranked: &mut Vec<RankedOwner>,
-    places: &mut BTreeMap<&'a (KeyKind, Vec<u8>), usize>,
-    (key, likely): (&'a (KeyKind, Vec<u8>), usize),
-) -> usize {
-    if ranked
-        .get(likely)
-        .is_some_and(|owner| owner.kind == key.0 && owner.key == key.1)
-    {
-        return likely;
-    }
+/// The owners a ranking adds up while its files are read, each at the place its name has.
+#[derive(Default)]
+struct Ranks<'a> {
+    places: OwnerPlaces<'a>,
+    owners: Vec<RankedOwner>,
+}
 
-    let next = ranked.len();
-    let place = *places.entry(key).or_insert(next);
-    if place == next {
-        ranked.push(RankedOwner {
-            kind: key.0,
-            key: key.1.clone(),
-            summary: AppSummary::default(),
-            unavailable: 0,
-        });
+impl<'a> Ranks<'a> {
+    /// Adds what each owner of `file` read under its measure of kind `kind` in the points `taken`,
+    /// of their tick `tick` alone where it names one.
+    fn add(
+        &mut self,
+        kind: Kind,
+        file: &'a FileOwners,
+        (taken, tick): (Range<usize>, Option<u64>),
+    ) -> Result<(), ReadError> {
+        // A file the range holds whole ranks each owner by its summary over the file.
+        let whole = tick.is_none() && taken.len() == file.points.len() && !file.whole.is_none();
+        for (index, key) in file.keys.iter().enumerate() {
+            let mut place = None;
+            let mut rank = |summary: &AppSummary| {
+                let place = *place.get_or_insert_with(|| self.places.of(key));
+                if place == self.owners.len() {
+                    self.owners.push(RankedOwner {
+                        kind: key.0,
+                        key: key.1.clone(),
+                        summary: AppSummary::default(),
+                        unavailable: 0,
+                    });
+                }
+                self.owners[place].summary.merge(kind, summary)
+            };
+            if whole {
+                if let Some(summary) = file.whole.get(index)? {
+                    rank(&summary)?;
+                }
+            } else {
+                file.owner_readings(index, taken.clone(), tick, |_, summary| rank(summary))?;
+            }
+        }
+        Ok(())
     }
-    place
+}
+
+/// The place of each owner that files name, in the order they were first asked for.
+#[derive(Default)]
+struct OwnerPlaces<'a> {
+    keys: Vec<&'a (KeyKind, Vec<u8>)>,
+    places: BTreeMap<&'a (KeyKind, Vec<u8>), usize>,
+    /// The place after the last one asked for.
+    likely: usize,
+}
+
+impl<'a> OwnerPlaces<'a> {
+    /// The place of the owner `key`, the next free one where it has none. Files name nearly the
+    /// same owners in the same order, and neighbors share the names themselves, so all but a few
+    /// stand at the likely place and need no search.
+    fn of(&mut self, key: &'a (KeyKind, Vec<u8>)) -> usize {
+        let held = self.keys.get(self.likely);
+        let place = if held.is_some_and(|held| std::ptr::eq(*held, key) || *held == key) {
+            self.likely
+        } else {
+            let next = self.keys.len();
+            let place = *self.places.entry(key).or_insert(next);
+            if place == next {
+                self.keys.push(key);
+            }
+            place
+        };
+        self.likely = place.strict_add(1);
+        place
+    }
 }
 
 /// Orders `ranked`, owners of a measure of kind `kind` over seconds whose totals are `totals`, by
