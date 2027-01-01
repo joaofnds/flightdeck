@@ -151,22 +151,27 @@ impl Stream {
 
     fn acknowledge(&mut self, result: Result<(), SaveError>) -> io::Result<()> {
         self.saving = Saving::No;
-        if let Err(error) = result {
-            eprintln!(
-                "recording_build: {:?} descriptor save: {error:?}",
-                self.source
-            );
-            match error {
-                SaveError::Gap(Gap::Off) => self.enabled = false,
-                // No offers, or a refusal among otherwise saved observations.
-                SaveError::Gap(Gap::Missed | Gap::Failed(_)) => {}
-                SaveError::Gap(Gap::Full | Gap::Expired) | SaveError::Storage(_) => {
-                    return Err(io::Error::other("descriptor recording incomplete"));
-                }
-            }
+        let Err(error) = result else { return Ok(()) };
+        if is_ordinary(&error) {
+            return Ok(());
         }
-        Ok(())
+
+        eprintln!(
+            "recording_build: {:?} descriptor save: {error:?}",
+            self.source
+        );
+        if error == SaveError::Gap(Gap::Off) {
+            self.enabled = false;
+            return Ok(());
+        }
+        Err(io::Error::other("descriptor recording incomplete"))
     }
+}
+
+/// No offers, or a refusal among otherwise saved observations. Some process refuses to be read in
+/// almost every minute, so reporting it would push everything else out of the log.
+fn is_ordinary(error: &SaveError) -> bool {
+    matches!(error, SaveError::Gap(Gap::Missed | Gap::Failed(_)))
 }
 
 #[derive(Default)]
@@ -342,6 +347,22 @@ mod tests {
                 Turn::Start
             );
         }
+    }
+
+    #[test]
+    fn a_refused_process_is_ordinary_and_a_lost_save_is_not() {
+        // Goal: the log keeps what stopped a save, and not a line for every minute in which a
+        // process refused to be read.
+        // Method: ask of one error of each kind a save ends with.
+        use collector::descriptors::Failure;
+        use recording_files::lifecycle::sensitive::Error;
+
+        let refused = [Gap::Missed, Gap::Failed(Failure::Denied)].map(SaveError::Gap);
+        let stopped = [Gap::Off, Gap::Full, Gap::Expired].map(SaveError::Gap);
+
+        assert_eq!(refused.each_ref().map(is_ordinary), [true; 2]);
+        assert_eq!(stopped.each_ref().map(is_ordinary), [false; 3]);
+        assert!(!is_ordinary(&SaveError::Storage(Error::Storage)));
     }
 
     #[test]
