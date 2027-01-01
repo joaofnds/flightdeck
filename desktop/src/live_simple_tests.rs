@@ -78,6 +78,7 @@ const fn highest(value: f32, seconds: u64) -> Highest {
         value,
         seconds,
         second: LAST - 300,
+        level_seconds: seconds,
     }
 }
 
@@ -189,8 +190,8 @@ fn the_list_goes_round_at_its_ends() {
 
 mod by_app {
     use super::{
-        Part, Spoken, clock, heard, highest, one_second, others_named, readings, said, spoken,
-        stack,
+        Highest, Part, Spoken, clock, heard, highest, one_second, others_named, readings, said,
+        spoken, stack,
     };
 
     #[test]
@@ -457,6 +458,25 @@ mod by_app {
             format!("The graph peaks at 12% for 20 seconds around {time}.")
         );
         assert_eq!(highest_said(12.0, 1), format!("It reached 12% at {time}."));
+    }
+
+    #[test]
+    fn a_line_that_stays_at_its_highest_says_for_how_long() {
+        // Goal: a Mac that was full for most of the range is not said to have been so for the few
+        // seconds of one point. Method: points of five seconds, 20 minutes of them at the highest.
+        let mut lines = stack(&[("node", 6.0)], 0.0, 8.0);
+        lines.last_mut().unwrap().facts.highest = Some(Highest {
+            level_seconds: 1200,
+            ..highest(12.0, 5)
+        });
+
+        let said = spoken(Part::Processor, &readings(lines)).lines[0][1].clone();
+
+        let time = clock(super::LAST - 300, false);
+        assert_eq!(
+            said,
+            format!("The graph peaks at 12% for 20 minutes around {time}.")
+        );
     }
 
     #[test]

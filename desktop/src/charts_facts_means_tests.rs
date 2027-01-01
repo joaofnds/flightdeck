@@ -6,15 +6,23 @@ use super::LineMeans;
 use crate::charts::TimeWindow;
 use crate::charts::facts::{LineFacts, line_facts};
 use crate::data::Panel;
+use crate::live_board_format::Format;
 
-/// A chart of two seconds with one line, which reads `values` in them.
-fn chart(values: [f32; 2]) -> Rc<Panel> {
+/// A chart of `SECONDS` seconds with one line, which reads `values` in them.
+fn chart<const SECONDS: usize>(values: [f32; SECONDS]) -> Rc<Panel> {
+    let seconds = u16::try_from(SECONDS).unwrap();
+    let positions: Vec<f64> = (0..seconds)
+        .map(|second| (f64::from(second) + 0.5) / f64::from(seconds))
+        .collect();
     let mut panel: Panel = serde_json::from_value(serde_json::json!({
-        "id": "power", "title": "Power", "unit": "W", "positions": [0.25, 0.75],
-        "lines": [{"name": "Whole Mac", "color": "#ffffff", "values": values}]
+        "id": "power", "title": "Power", "unit": "W", "positions": positions,
+        "lines": [{"name": "Whole Mac", "color": "#ffffff", "values": values.as_slice()}]
     }))
     .unwrap();
-    panel.window = Some(TimeWindow { first: 60, span: 2 });
+    panel.window = Some(TimeWindow {
+        first: 60,
+        span: seconds.into(),
+    });
     Rc::new(panel)
 }
 
@@ -70,12 +78,27 @@ fn a_line_comes_to_what_its_chart_shows_at_the_width_asked_for() {
     assert_ne!(at(wide).highest, at(narrow).highest);
 
     for width in [wide, wide, narrow] {
-        assert_eq!(means.facts(&panel, 0, width), at(width));
+        assert_eq!(means.facts((&panel, 0), width, None), at(width));
     }
     Rc::make_mut(&mut panel).lines[0].values = vec![Some(5.0), Some(7.0)].into();
 
-    assert_eq!(means.facts(&panel, 0, narrow).mean, Some(6.0));
-    assert_eq!(means.facts(&panel, 1, narrow), LineFacts::default());
+    assert_eq!(means.facts((&panel, 0), narrow, None).mean, Some(6.0));
+    assert_eq!(means.facts((&panel, 1), narrow, None), LineFacts::default());
+}
+
+#[test]
+fn a_line_lasts_at_its_highest_as_long_as_its_format_reads_the_same() {
+    // Goal: a graph whose axis has no decimals does not part a level at a difference nobody can
+    // read. Method: points of one second apart by less than a percent, on a plot with room for
+    // two points of five seconds each, with the format and without.
+    let panel = chart([79.8, 79.8, 79.8, 79.8, 79.8, 80.2, 80.2, 80.2, 80.2, 80.2]);
+    let level = |format| {
+        let facts = LineMeans::default().facts((&panel, 0), px(8.0), format);
+        facts.highest.unwrap().level_seconds
+    };
+
+    assert_eq!(level(None), 5);
+    assert_eq!(level(Some(Format::Percent)), 10);
 }
 
 #[test]
@@ -86,10 +109,10 @@ fn a_line_is_worked_out_once_for_every_frame_of_its_chart() {
     let panel = chart([1.0, 3.0]);
     let place = |means: &LineMeans| means.charts[0].facts.as_ref().unwrap().1.as_ptr();
 
-    means.facts(&panel, 0, px(400.0));
+    means.facts((&panel, 0), px(400.0), None);
     let kept = place(&means);
     means.mean(&panel, 0);
-    means.facts(&panel, 0, px(400.0));
+    means.facts((&panel, 0), px(400.0), None);
 
     assert_eq!(place(&means), kept);
     assert_eq!(means.charts.len(), 1);

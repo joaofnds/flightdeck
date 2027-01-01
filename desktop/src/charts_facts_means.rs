@@ -4,8 +4,9 @@ use std::rc::{Rc, Weak};
 
 use gpui::Pixels;
 
-use crate::charts::facts::{LineFacts, line_facts, line_mean};
+use crate::charts::facts::{LineFacts, highest_level, line_facts, line_mean};
 use crate::data::Panel;
+use crate::live_board_format::Format;
 
 /// The mean of every line of the charts a page shows and what each comes to on its plot, worked
 /// out once for each chart.
@@ -34,13 +35,30 @@ impl LineMeans {
     }
 
     /// What line `line` of `panel` comes to on a plot `width` wide, as `line_facts` works it out,
-    /// that of a line that read nothing where it has no such line.
-    pub(crate) fn facts(&mut self, panel: &Rc<Panel>, line: usize, width: Pixels) -> LineFacts {
+    /// that of a line that read nothing where it has no such line. Where the words tell of the
+    /// chart, `format` is the one they read its lines in, always the same for one chart, and the
+    /// highest point lasts as long as the line reads the same in it.
+    pub(crate) fn facts(
+        &mut self,
+        (panel, line): (&Rc<Panel>, usize),
+        width: Pixels,
+        format: Option<Format>,
+    ) -> LineFacts {
         let kept = &mut self.of(panel).facts;
         if kept.as_ref().is_none_or(|(kept, _)| *kept != width) {
             let lines = 0..panel.lines.len();
-            let facts = lines.map(|line| line_facts(panel, line, width)).collect();
-            *kept = Some((width, facts));
+            let facts = lines.map(|line| {
+                let facts = line_facts(panel, line, width);
+                let highest = facts.highest.zip(format).map(|(highest, format)| {
+                    let reads = |value| format.reading(Some(value));
+                    highest_level((panel, line), width, highest, reads)
+                });
+                LineFacts {
+                    highest: highest.or(facts.highest),
+                    ..facts
+                }
+            });
+            *kept = Some((width, facts.collect()));
         }
         let facts = kept.as_ref().and_then(|(_, facts)| facts.get(line));
         facts.copied().unwrap_or_default()

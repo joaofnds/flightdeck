@@ -27,6 +27,8 @@ pub(crate) struct Highest {
     pub(crate) seconds: u64,
     /// The second it was read in, or where it is a mean, the end of its seconds, where it stands.
     pub(crate) second: u64,
+    /// How long the line stays there, which `highest_level` counts past the point itself.
+    pub(crate) level_seconds: u64,
 }
 
 impl Highest {
@@ -37,6 +39,7 @@ impl Highest {
             value,
             seconds: end - start,
             second: if end - start == 1 { start } else { end },
+            level_seconds: end - start,
         }
     }
 }
@@ -96,6 +99,41 @@ fn highest_point(points: &[Point]) -> Option<Highest> {
     let values = whole.filter_map(|point| Some((point, point.mean.value()?)));
     let (point, value) = values.reduce(|high, next| if next.1 > high.1 { next } else { high })?;
     Some(Highest::over(point.seconds.clone(), value))
+}
+
+/// `highest`, the highest point that line `line` of `panel` draws on a plot `width` wide, with the
+/// points on either side of it that read as it does, for which `reads` gives the words. The line
+/// then stands halfway between the first and the last of them. A point drawn at one second or one
+/// stretch of its own stays alone, since the line leaves it on either side.
+pub(crate) fn highest_level(
+    (panel, line): (&Panel, usize),
+    width: Pixels,
+    highest: Highest,
+    reads: impl Fn(f32) -> String,
+) -> Highest {
+    if highest.seconds == 1 || condensed(panel, line, width).is_some() {
+        return highest;
+    }
+
+    let points = line_stretches(panel, line, width);
+    let said = reads(highest.value);
+    let mut levels = points.chunk_by(|point, next| {
+        point.seconds.end == next.seconds.start
+            && (reads(point.value) == said) == (reads(next.value) == said)
+    });
+    let level = levels.find(|level| {
+        level
+            .iter()
+            .any(|point| point.seconds.end == highest.second)
+    });
+    let Some([first, .., last]) = level else {
+        return highest;
+    };
+    Highest {
+        second: u64::midpoint(first.seconds.end, last.seconds.end),
+        level_seconds: last.seconds.end - first.seconds.start,
+        ..highest
+    }
 }
 
 /// The mean of what line `line` of `panel` read, each reading counted for the seconds of it that

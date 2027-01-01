@@ -1,7 +1,8 @@
 use gpui::px;
 
 use super::{
-    Highest, LineFacts, line_facts, line_highs, line_mean, line_reads, line_stretches, share,
+    Highest, LineFacts, highest_level, line_facts, line_highs, line_mean, line_reads,
+    line_stretches, share,
 };
 use crate::charts::TimeWindow;
 use crate::data::{LineReach, Panel, Peak, Thinning};
@@ -48,6 +49,7 @@ fn a_line_comes_to_the_mean_of_what_was_read_and_not_of_what_was_missed() {
                 value: 4.0,
                 seconds: 1,
                 second: FIRST + 2,
+                level_seconds: 1,
             }),
             seconds_read: 3,
         }
@@ -135,6 +137,7 @@ fn the_highest_is_the_highest_point_the_chart_draws() {
         value: 20.0,
         seconds: 5,
         second: FIRST + 15,
+        level_seconds: 5,
     };
     assert_eq!(facts.highest, Some(highest));
     assert_eq!(facts.mean, Some(7.5));
@@ -161,8 +164,62 @@ fn the_highest_beside_a_missed_second_is_the_part_the_chart_draws_there() {
         value: 50.0,
         seconds: 2,
         second: FIRST + 7,
+        level_seconds: 2,
     };
     assert_eq!(facts.highest, Some(highest));
+}
+
+#[test]
+fn a_line_that_stays_as_high_as_it_reads_is_level_for_all_of_that_time() {
+    // Goal: the words say how long a line stood at its highest, and not how long a point of it is.
+    // Method: on a plot with a point every five seconds, read four points, the first three of
+    // which read 20 where a reading has no decimals, and then with a second missed in the first.
+    let level = |missed: Option<u16>| {
+        let readings: Vec<_> = (0..20)
+            .map(|second| {
+                let value = [19.6, 20.2, 19.8, 3.0][usize::from(second / 5)];
+                (second, (Some(second) != missed).then_some(value))
+            })
+            .collect();
+        let panel = chart(&readings);
+        let highest = line_facts(&panel, 0, px(NARROW)).highest.unwrap();
+        highest_level((&panel, 0), px(NARROW), highest, |value| {
+            format!("{value:.0}")
+        })
+    };
+
+    let highest = Highest {
+        value: 20.2,
+        seconds: 5,
+        second: FIRST + 10,
+        level_seconds: 15,
+    };
+    assert_eq!(level(None), highest);
+    let parted = Highest {
+        level_seconds: 12,
+        ..highest
+    };
+    assert_eq!(level(Some(2)), parted);
+}
+
+#[test]
+fn a_second_or_a_lone_point_is_level_for_as_long_as_itself() {
+    // Goal: neither a graph of seconds nor a peak between lower points is said to last. Method:
+    // read two seconds of 20 among zeros on a plot that draws each second, then five seconds of 20
+    // on one that draws a point every five.
+    let level = |high: std::ops::Range<u16>, width: f32| {
+        let value = |second| if high.contains(&second) { 20.0 } else { 0.0 };
+        let readings: Vec<_> = (0..20)
+            .map(|second| (second, Some(value(second))))
+            .collect();
+        let panel = chart(&readings);
+        let highest = line_facts(&panel, 0, px(width)).highest.unwrap();
+        let level = highest_level((&panel, 0), px(width), highest, |value| value.to_string());
+        (level.second - FIRST, level.level_seconds)
+    };
+
+    assert_eq!(level(6..8, WIDE), (6, 1));
+    assert_eq!(level(5..10, NARROW), (10, 5));
 }
 
 #[test]
@@ -208,6 +265,7 @@ fn a_reading_too_long_for_the_plot_s_points_can_be_the_highest() {
         value: 7.0,
         seconds: 10,
         second: FIRST + 20,
+        level_seconds: 10,
     };
     assert_eq!(facts.highest, Some(highest));
 }

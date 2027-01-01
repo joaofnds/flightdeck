@@ -242,6 +242,7 @@ fn a_highest_second_draws_the_second_a_summary_kept() {
             value: 90.0,
             seconds: 1,
             second: FIRST + 23,
+            level_seconds: 1,
         })
     );
     let tie = stretch_at((&panel, 0), width, FIRST + 99).unwrap();

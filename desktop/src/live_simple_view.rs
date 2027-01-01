@@ -454,7 +454,7 @@ impl LiveDashboard {
                 let facts = if when.second {
                     LineFacts::default()
                 } else {
-                    self.simple_facts(panel, line, width)
+                    self.simple_facts((panel, line), width, part)
                 };
                 let alone = held.and_then(|held| held.line(&panel.id, &panel.lines[line].name));
                 let value = match alone {
@@ -483,8 +483,15 @@ impl LiveDashboard {
 
     /// What line `line` of `panel` comes to on a plot `width` wide. A line of the whole Mac counts
     /// what the range cuts at its ends too, which the chart does not draw.
-    fn simple_facts(&self, panel: &Rc<Panel>, line: usize, width: Pixels) -> LineFacts {
-        let facts = self.panel_means.borrow_mut().facts(panel, line, width);
+    fn simple_facts(
+        &self,
+        (panel, line): (&Rc<Panel>, usize),
+        width: Pixels,
+        part: Option<Part>,
+    ) -> LineFacts {
+        let format = part.map(format_of);
+        let mut means = self.panel_means.borrow_mut();
+        let facts = means.facts((panel, line), width, format);
         let ranged = panel.lines[line].machine.and_then(|(source, divisor)| {
             let ranged = self.files_board_line_range(source)?;
             Some(LineFacts {

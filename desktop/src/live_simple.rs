@@ -739,7 +739,7 @@ fn beside_mean(part: Part, readings: &Readings, whole: &Heard, subject: &str) ->
 /// The highest point the graph draws of a line.
 struct Peak {
     value: String,
-    /// How long it covers, none for one second.
+    /// How long the line stays there, none for one second.
     lasted: Option<String>,
     time: String,
 }
@@ -763,7 +763,7 @@ fn peak((line, format): (&Heard, Format), when: &When) -> Option<Peak> {
             time: at_time(highest.second, when, "at"),
         });
     }
-    let length = lasted(highest.seconds);
+    let length = lasted(highest.level_seconds);
     let length = match length.strip_prefix("1 ") {
         Some(unit) => format!("one {unit}"),
         None => length,
