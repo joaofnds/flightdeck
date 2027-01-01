@@ -114,6 +114,40 @@ measured_plot_cases! {
     power_dashboard_reads_for_its_widest_plot, "power-dashboard";
 }
 
+#[gpui::test]
+fn a_scroll_past_the_widest_graph_reads_no_range_again(cx: &mut TestAppContext) {
+    // Goal: taking the widest graph of a page out of view leaves the range as it was read, since
+    // the narrower graphs need no reading the last read did not take.
+    // Method: show Everything over 38 minutes in a window too short for two rows of graphs, whose
+    // points stand for other seconds on the Processor's graph than on those under it, scroll that
+    // graph out of view, and compare the widths of the plots in view and the width the charts were
+    // read for before and after.
+    let (recording, newest) = recording_of_a_morning_run("files-view-scrolled-past");
+    let clock_second = newest + NEWEST_TRAIL_SECONDS;
+    let (page, mut context) = window_from_files_on(cx, "everything", recording, clock_second);
+    context.simulate_resize(gpui::size(gpui::px(1_320.0), gpui::px(SHORT_POINTS)));
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(38), cx);
+    });
+    context.run_until_parked();
+    let widths = |page: &LiveDashboard| {
+        let chart = page.files_chart_shown().unwrap();
+        (page.plots.widest().unwrap(), chart.read_width)
+    };
+    let (widest, read) = page.read_with(&context, |page, _| widths(page));
+
+    page.update(&mut context, |page, cx| {
+        page.list.scroll_by(gpui::px(900.0));
+        cx.notify();
+    });
+    context.run_until_parked();
+
+    let (widest_left, read_since) = page.read_with(&context, |page, _| widths(page));
+    assert!(widest_left < widest);
+    assert_eq!(read_since, read);
+    close_dashboard_window(&mut context, &page);
+}
+
 /// A recording of one run of three seconds from `MORNING`, each holding every reading a page
 /// draws, and its newest second.
 fn recording_of_every_reading_in_a_morning(label: &str) -> (PathBuf, u64) {

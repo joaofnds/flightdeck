@@ -726,7 +726,7 @@ impl LiveDashboard {
 
     /// Has the files read for every chart of the dashboard and of the drawer beside it, those out
     /// of view too, since a scroll would show them empty until they were read, and reading them
-    /// costs little beside those in view. They are read for the widest of the plots drawn, in
+    /// costs little beside those in view. They are read for the widest plot among them all, in
     /// points, since the charts place their readings by points, at once where they were read for
     /// others, since nothing else may ask for the next frame. A frame that drew no chart, such as
     /// one of the settings, and a width no count holds leave what the files are read for.
@@ -746,13 +746,13 @@ impl LiveDashboard {
         drawn.extend(self.board_placed());
         drawn.extend(self.files_charts_needed());
         let inspected = self.inspected_chart().map(str::to_owned);
+        let width = self.files_plot_widest().map(f32::from);
         let Some(chart) = &mut self.files_chart else {
             return;
         };
         if !drawn.is_empty() {
             chart.window.shown = Some(drawn);
         }
-        let width = self.plots.widest().map(f32::from);
         if let Some(points) = width.and_then(|width| width.round().to_u32()) {
             chart.window.plot_drawn(&self.request.route, points.max(1));
         }
@@ -766,6 +766,15 @@ impl LiveDashboard {
             #[cfg(feature = "automation")]
             self.measure_files_frame_drawn();
         }
+    }
+
+    /// The width of the widest plot the page places, in view or not, or the last frame drew beside
+    /// it, none where that frame drew none. Those out of view count, since a scroll past the widest
+    /// would else read the range again for the rest, and once more on the way back.
+    fn files_plot_widest(&self) -> Option<Pixels> {
+        let drawn = self.plots.widest()?;
+        let placed = self.board_plot_widths().into_values();
+        Some(placed.fold(drawn, Pixels::max))
     }
 
     fn inspected_chart(&self) -> Option<&str> {
