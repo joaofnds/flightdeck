@@ -85,6 +85,30 @@ fn an_agent_that_takes_commands_is_the_one_a_user_has() {
 }
 
 #[test]
+fn a_closed_start_reopens_over_its_named_files() {
+    // Goal: an app that came back with its window closed has a window to show once the user
+    // opens it again.
+    // Method: prepare a closed start over named files and read what it reopens over.
+    let options = options_of(&["--files", "/tmp/files", "--closed"]);
+
+    let (installed, files) = prepare(&options, None).unwrap();
+
+    assert_eq!(installed.reopening.unwrap().files, files);
+}
+
+#[test]
+fn a_closed_start_that_takes_commands_is_the_one_a_user_has() {
+    // Goal: a check of the app's return after a crash meets the app users have, its menu bar
+    // item included.
+    // Method: prepare a closed start with a socket and read what it reopens as.
+    let options = options_of(&["--files", "/tmp/files", "--control", "/tmp/s", "--closed"]);
+
+    let (installed, _) = prepare(&options, None).unwrap();
+
+    assert!(!installed.reopening.unwrap().controlled);
+}
+
+#[test]
 fn a_launch_on_named_files_keeps_preferences_in_the_folder_it_names() {
     // Prepare such a launch and check where it keeps them.
     let options = options_of(&["--files", "/tmp/files", "--preferences", "/tmp/kept"]);

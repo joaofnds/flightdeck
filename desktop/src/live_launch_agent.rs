@@ -3,7 +3,7 @@
 
 use gpui::App;
 
-use super::{Control, Installed, background, collection, prepare, run_install};
+use super::{background, run_install};
 use crate::agent::alert::UserNotifications;
 use crate::agent::{Label, Launch, Observed, Reach, Run, bundle::Bundle, launchctl::Launchctl};
 use crate::performance::Options;
@@ -70,7 +70,7 @@ pub(super) fn run(options: &Options, label: Label) -> Result<(), Box<dyn std::er
     if let Err(error) = crate::agent::log_bound() {
         eprintln!("Flightdeck's agent could not bound its log: {error}");
     }
-    let started = run_prepare(options);
+    let started = super::closed::prepare(options);
     let (installed, control, application) = match started {
         Ok(prepared) => prepared,
         Err(error) => {
@@ -89,44 +89,12 @@ pub(super) fn run(options: &Options, label: Label) -> Result<(), Box<dyn std::er
     Ok(())
 }
 
-/// What the agent runs on, and the app it runs in, with no window until the user asks for one.
-fn run_prepare(
-    options: &Options,
-) -> Result<(Installed, Option<Control>, gpui::Application), Box<dyn std::error::Error>> {
-    let control = super::control(options)?;
-    let (installed, _) = prepare(options, std::env::var_os("HOME").as_deref())?;
-    assert!(installed.reopening.is_some());
-
-    let application = crate::diagnostics::application();
-    crate::diagnostics::verify_text_backend(&application.text_system())?;
-    application.on_reopen(background::show);
-
-    Ok((
-        installed,
-        control,
-        application.with_windowing(gpui::WindowingRequest::Headless),
-    ))
-}
-
-/// Records with no window and listens for the user's request and for launchd's SIGTERM. A
-/// recording that cannot tick shows the user why and quits.
+/// Records with no window and listens for the user's request and for launchd's SIGTERM.
 fn run_start(label: &Label, cx: &mut App) {
-    if let Err(error) =
-        collection::start_recording_timer(cx, collection::start_recording_timer_ticks)
-    {
-        let reason = format!("Flightdeck's agent cannot record without its window: {error}");
-        eprintln!("{reason}");
-        let noticed = crate::agent::alert::Alerting::notice(
-            &mut UserNotifications,
-            "Flightdeck could not start",
-            &reason,
-        );
-        if let Err(error) = noticed {
-            eprintln!("Flightdeck could not show its alert: {error}");
-        }
-        cx.quit();
+    if !super::closed::record(cx) {
         return;
     }
+
     crate::agent::handover::listen(label, background::shown, Box::new(UserNotifications), cx);
     if let Err(error) = crate::agent::termination::quit_on_terminate(cx) {
         eprintln!("Flightdeck's agent ends at SIGTERM without a Quit: {error}");

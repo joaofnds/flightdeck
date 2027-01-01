@@ -19,6 +19,8 @@ mod app_nap;
 mod background;
 #[path = "live_launch_buffers.rs"]
 mod buffers;
+#[path = "live_launch_closed.rs"]
+mod closed;
 #[path = "collector_lifecycle_application.rs"]
 mod collection;
 #[path = "live_menu_bar.rs"]
@@ -70,6 +72,9 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
         agent::Next::Agent(label) => return agent::run(options, label),
         agent::Next::InPlace => {}
     }
+    if options.closed {
+        return closed::run(options);
+    }
     let control = control(options)?;
     let (installed, files) = prepare(options, std::env::var_os("HOME").as_deref())?;
     let controlled = control.is_some();
@@ -114,6 +119,8 @@ struct Installed {
     collector: Box<recording_process::RecordingProcess>,
     preferences_path: Option<PathBuf>,
     reopening: Option<background::Reopening>,
+    /// What brings the app back after a crash, where it comes back.
+    returning: Option<crate::relaunch::Relaunch>,
 }
 
 /// Installs what `installed` holds in the app. An app with no window to reopen quits when its
@@ -123,6 +130,7 @@ fn run_install(installed: Installed, cx: &mut App) {
         collector,
         preferences_path,
         reopening,
+        returning,
     } = installed;
     cx.set_global(app_nap::AppNapExemption::begin());
     cx.set_global(MacMotion {
@@ -150,6 +158,9 @@ fn run_install(installed: Installed, cx: &mut App) {
             }
         })
         .detach();
+    }
+    if let Some(returning) = &returning {
+        crate::relaunch::install(returning, cx);
     }
 }
 
@@ -387,11 +398,12 @@ fn prepare(
         )
     };
     let agent = options.agent == Some(crate::agent::Request::Run);
-    // An agent that takes commands is otherwise the one a user has, menu bar item included, since
-    // the agent's life is what the commands are there to check.
-    let controlled = options.control.is_some() && !agent;
+    // An agent or a closed start that takes commands is otherwise the one a user has, menu bar
+    // item included, since its life is what the commands are there to check.
+    let users = agent || options.closed;
+    let controlled = options.control.is_some() && !users;
     let reopening =
-        (options.files.is_none() || controlled || agent).then(|| background::Reopening {
+        (options.files.is_none() || controlled || users).then(|| background::Reopening {
             files: files.clone(),
             controlled,
         });
@@ -421,9 +433,33 @@ fn prepare(
         collector,
         preferences_path,
         reopening,
+        returning: prepare_returning(options)?,
     };
 
     Ok((installed, files))
+}
+
+/// What brings the app `prepare` prepares back after a crash: nothing outside a bundle, which
+/// Launch Services could not open, and nothing where the launch asked for what the app that comes
+/// back would not show.
+fn prepare_returning(
+    options: &Options,
+) -> Result<Option<crate::relaunch::Relaunch>, Box<dyn std::error::Error>> {
+    let Some(arguments) = options.closed_arguments()? else {
+        return Ok(None);
+    };
+    let Some(bundle) = crate::agent::bundle::Bundle::main()? else {
+        return Ok(None);
+    };
+
+    let contents = collector::helpers::bundle_contents(&bundle.executable);
+    let bundle = contents
+        .and_then(Path::parent)
+        .ok_or("Flightdeck's bundle has no folder")?;
+    Ok(Some(crate::relaunch::Relaunch {
+        bundle: bundle.to_path_buf(),
+        arguments,
+    }))
 }
 
 /// Closes `folder` to everyone but its user. A first start registers the launch agent before it

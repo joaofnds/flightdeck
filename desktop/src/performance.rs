@@ -23,12 +23,36 @@ pub struct Options {
     /// Whether the launch named no argument, as an open from Finder or the Dock does, so it asks
     /// for the user's own window and nothing else.
     pub bare: bool,
+    /// Whether the launch starts with its window closed, as an app that comes back after a crash
+    /// does, recording until the user asks for the window.
+    pub closed: bool,
 }
 
 impl Options {
     /// The page `--page` named, else the default page.
     pub fn page(&self) -> &str {
         self.named_page.as_deref().unwrap_or(DEFAULT_PAGE)
+    }
+
+    /// The arguments of the start that brings this launch's app back after a crash, with its
+    /// window closed: none where the launch asked for anything but the user's own window or such
+    /// a start, since what it asked for is over with its window. Launch Services starts an app in
+    /// `/`, so each path is named from the root.
+    pub fn closed_arguments(&self) -> std::io::Result<Option<Vec<std::ffi::OsString>>> {
+        if !self.bare && !self.closed {
+            return Ok(None);
+        }
+
+        let mut arguments = Vec::with_capacity(5);
+        if let Some(files) = &self.files {
+            arguments.extend(["--files".into(), files.clone().into_os_string()]);
+        }
+        if let Some(control) = &self.control {
+            let control = std::path::absolute(control)?;
+            arguments.extend(["--control".into(), control.into_os_string()]);
+        }
+        arguments.push("--closed".into());
+        Ok(Some(arguments))
     }
 
     pub fn parse() -> Result<Self, Box<dyn std::error::Error>> {
@@ -51,6 +75,7 @@ impl Options {
             play: None,
             agent: None,
             bare: arguments.is_empty(),
+            closed: false,
         };
         if arguments.len() > 20 {
             return Err("too many arguments".into());
@@ -62,6 +87,7 @@ impl Options {
             }
             position = options.parse_argument(arguments, position)?;
         }
+        options.validate_closed(arguments.len())?;
         options.validate_agent(arguments.len())?;
         options.validate_seconds()?;
         options.validate_observed()?;
@@ -99,6 +125,16 @@ impl Options {
             "--agent and --agent-register take nothing but --files PATH and --control SOCKET, and \
              --agent-unregister nothing",
         )
+    }
+
+    /// A closed start opens no window, so `--closed` takes nothing but the files the app records
+    /// in place of the user's own, with the socket a check drives it by.
+    fn validate_closed(&self, argument_count: usize) -> Result<(), &'static str> {
+        let named = usize::from(self.files.is_some()) + usize::from(self.control.is_some());
+        if self.closed && argument_count != 1 + 2 * named {
+            return Err("--closed takes nothing but --files PATH and --control SOCKET");
+        }
+        Ok(())
     }
 
     /// A launch with `--files` opens a live window that follows the recording process it starts on
@@ -190,6 +226,7 @@ impl Options {
                 let seconds = value("--seconds needs a value")?.parse()?;
                 self.seconds = Some(seconds);
             }
+            "--closed" => self.closed = true,
             "--agent" => self.parse_agent(crate::agent::Request::Run)?,
             "--agent-register" => self.parse_agent(crate::agent::Request::Register)?,
             "--agent-unregister" => self.parse_agent(crate::agent::Request::Unregister)?,
@@ -275,6 +312,10 @@ fn parse_argument_help() -> ! {
          (the launch agent)"
     );
     println!(
+        "--closed [--files PATH [--control SOCKET]] (the window closed until asked for, as an app \
+         comes back after a crash)"
+    );
+    println!(
         "--read PATH (alone; automation builds: no window, answers the commands of the standard \
          input about the saved recording at PATH)"
     );
@@ -355,6 +396,103 @@ mod tests {
             parsed.err().map(|error| error.to_string()),
             Some("--agent, --agent-register and --agent-unregister are given alone".to_owned())
         );
+    }
+
+    #[test]
+    fn a_closed_start_takes_the_files_it_records_and_its_socket() {
+        // Goal: an app comes back after a crash with its window closed, on the files and the
+        // socket the crashed one had.
+        // Method: parse a closed start's arguments.
+        let arguments = [
+            "--files",
+            "/scratch/f",
+            "--control",
+            "/scratch/s",
+            "--closed",
+        ];
+
+        let options = Options::parse_arguments(&arguments.map(str::to_owned)).unwrap();
+
+        assert!(options.closed);
+        assert_eq!(options.files, Some(std::path::PathBuf::from("/scratch/f")));
+        assert_eq!(options.control, Some("/scratch/s".into()));
+    }
+
+    macro_rules! closed_refused_with {
+        ($($name:ident: $flags:expr;)*) => {$(
+            #[test]
+            fn $name() {
+                // Goal: a closed start opens no window, so an option that says what a window
+                // opens on is refused rather than dropped.
+                // Method: parse the flag beside the option.
+                let arguments: Vec<String> = $flags.iter().map(|flag| flag.to_string()).collect();
+
+                let parsed = Options::parse_arguments(&arguments);
+
+                assert_eq!(
+                    parsed.err().map(|error| error.to_string()),
+                    Some("--closed takes nothing but --files PATH and --control SOCKET".to_owned())
+                );
+            }
+        )*};
+    }
+
+    closed_refused_with! {
+        a_closed_start_with_a_page_is_refused: ["--closed", "--page", "memory-dashboard"];
+        a_closed_start_with_minutes_is_refused: ["--closed", "--minutes", "15"];
+        a_closed_start_with_a_timed_run_is_refused:
+            ["--closed", "--files", "/scratch/f", "--seconds", "5"];
+        a_closed_start_given_twice_is_refused: ["--closed", "--closed"];
+        a_closed_agent_is_refused: ["--closed", "--agent"];
+    }
+
+    macro_rules! closed_arguments {
+        ($($name:ident: $flags:expr => $closed:expr;)*) => {$(
+            #[test]
+            fn $name() {
+                // Goal: an app that crashed comes back as the user's own window or the closed
+                // start it was, and a launch that asked for another window does not come back.
+                // Method: parse the launch and read the arguments of its closed start.
+                let arguments: Vec<String> = $flags.iter().map(|flag| flag.to_string()).collect();
+                let options = Options::parse_arguments(&arguments).unwrap();
+
+                let closed = options.closed_arguments().unwrap();
+
+                let expected: Option<&[&str]> = $closed;
+                let expected = expected.map(|arguments| {
+                    let arguments = arguments.iter().map(std::ffi::OsString::from);
+                    arguments.collect::<Vec<_>>()
+                });
+                assert_eq!(closed, expected);
+            }
+        )*};
+    }
+
+    closed_arguments! {
+        a_bare_launch_comes_back_closed: [""; 0] => Some(&["--closed"]);
+        a_closed_start_comes_back_on_its_files_and_socket:
+            ["--closed", "--control", "/scratch/s", "--files", "/scratch/f"]
+            => Some(&["--files", "/scratch/f", "--control", "/scratch/s", "--closed"]);
+        a_closed_start_on_files_alone_comes_back_on_them:
+            ["--files", "/scratch/f", "--closed"] => Some(&["--files", "/scratch/f", "--closed"]);
+        a_launch_on_a_page_does_not_come_back: ["--page", "memory-dashboard"] => None;
+        a_launch_on_files_does_not_come_back: ["--files", "/scratch/f"] => None;
+        a_controlled_launch_does_not_come_back:
+            ["--files", "/scratch/f", "--control", "/scratch/s"] => None;
+    }
+
+    #[test]
+    fn a_closed_start_comes_back_on_its_socket_from_any_folder() {
+        // Goal: Launch Services starts an app in `/`, so the socket a closed start comes back on
+        // is named from the root.
+        // Method: parse a socket named from the working directory.
+        let arguments = ["--files", "/scratch/f", "--control", "s", "--closed"];
+        let options = Options::parse_arguments(&arguments.map(str::to_owned)).unwrap();
+
+        let closed = options.closed_arguments().unwrap().unwrap();
+
+        let socket = std::env::current_dir().unwrap().join("s");
+        assert_eq!(closed[3], socket.into_os_string());
     }
 
     #[test]

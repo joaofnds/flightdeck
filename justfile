@@ -242,7 +242,7 @@ agent-check: sweep
     cargo build --locked --manifest-path desktop/Cargo.toml
     target/debug/flightdeck --bundle
     cargo test --locked --manifest-path desktop/Cargo.toml --test agent_app \
-        --test control_app -- --ignored
+        --test control_app --test launch_app -- --ignored
 
 # Both workspaces share one target directory, so each report has a directory of its own. The
 # root workspace's run goes first, since it builds the collector the desktop tests start.

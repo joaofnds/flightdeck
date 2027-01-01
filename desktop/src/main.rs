@@ -84,6 +84,7 @@ mod native_workflows;
 mod performance;
 mod range_words;
 mod recording_strip;
+mod relaunch;
 mod render_evidence;
 mod time_range;
 
@@ -132,6 +133,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some("--installed") => {
             return Err("--installed needs automation and release or build".into());
         }
+        Some(relaunch::FLAG) => return Ok(relaunch::run()?),
         Some("--descriptor-trial" | "--descriptor-trial-job" | "--descriptor-child") => {
             return Err("descriptor trials need automation and exactly one mode".into());
         }
