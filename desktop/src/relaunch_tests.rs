@@ -1,9 +1,10 @@
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::io::{self, Read};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::watch;
+use super::{earlier_open, watch};
 
 /// The pipe of an app that ends once it has run `lasts`, which is when a read of it returns.
 struct Life<'clock> {
@@ -77,4 +78,31 @@ fn a_watcher_told_no_bundle_is_refused() {
     let refused = watched(Duration::from_secs(10), &[]).unwrap_err();
 
     assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn a_job_an_earlier_release_left_opens_the_app_closed_on_what_the_job_named() {
+    // Goal: launchd starts this release from the job an earlier one left, after a crash of the
+    // app that release ran. What it starts is then the app macOS lists, recording where the job
+    // said, with no window the user did not ask for.
+    // Method: read what the job's start runs, given the words the job's plist named.
+    let words = ["--files", "/f", "--control", "/s"].map(OsString::from);
+
+    let open = earlier_open(Path::new("/Applications/Flightdeck.app"), words.into_iter());
+
+    let expected = [
+        "/usr/bin/open",
+        "-n",
+        "-g",
+        "/Applications/Flightdeck.app",
+        "--args",
+        "--files",
+        "/f",
+        "--control",
+        "/s",
+        "--closed",
+    ];
+    let program = std::iter::once(open.get_program());
+    let ran: Vec<_> = program.chain(open.get_args()).collect();
+    assert_eq!(ran, expected.map(std::ffi::OsStr::new));
 }

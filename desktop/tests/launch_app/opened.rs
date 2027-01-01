@@ -24,6 +24,9 @@ pub struct Opened {
     /// The log the app makes in the user's folder, where no earlier run had made it, which goes
     /// with the app.
     log_made: Option<PathBuf>,
+    /// The plist of the launchd job the test loaded, which goes, with the job, once the test lets
+    /// go of it.
+    job_made: Option<PathBuf>,
     _alone: MutexGuard<'static, ()>,
 }
 
@@ -32,21 +35,7 @@ impl Opened {
     /// names. An app of the build's that runs already is somebody's, so the test stops rather
     /// than drive it.
     pub fn closed(label: &str) -> Self {
-        let alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
-        let built = Path::new(env!("CARGO_BIN_EXE_flightdeck"));
-        let bundle = built.with_file_name("Flightdeck.app");
-        assert!(bundle.exists(), "run it with just agent-check");
-        let before = seen();
-        assert_eq!(before.listed(), &serde_json::json!([]), "{before:?}");
-        let folder = scratch::directory().join(label);
-        std::fs::create_dir_all(&folder).unwrap();
-        let log = log();
-        let opened = Self {
-            bundle,
-            folder,
-            log_made: (!log.exists()).then_some(log),
-            _alone: alone,
-        };
+        let opened = Self::none(label);
 
         let mut open = opened.open();
         open.arg("--args");
@@ -54,6 +43,59 @@ impl Opened {
         open.arg("--control").arg(opened.socket());
         succeeded(&open.arg("--closed").output().unwrap());
         opened
+    }
+
+    /// Loads the launchd job an earlier release kept its app running by, which launchd starts
+    /// at once, recording into a folder of its own that `label` names. The plist is that
+    /// release's, in the folder it wrote it to, so one that is there already is somebody's.
+    pub fn by_earlier_job(label: &str) -> Self {
+        let mut opened = Self::none(label);
+        let plist = job_plist();
+        assert!(!plist.exists(), "{} is somebody's", plist.display());
+        let executable = opened.bundle.join("Contents/MacOS/flightdeck");
+        let text = format!(
+            include_str!("earlier_job.plist"),
+            executable = executable.display(),
+            files = opened.folder.join("recording").display(),
+            control = opened.socket().display(),
+            log = log().display(),
+        );
+        std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
+        std::fs::write(&plist, text).unwrap();
+        opened.job_made = Some(plist.clone());
+
+        let mut bootstrap = Command::new("/bin/launchctl");
+        bootstrap.arg("bootstrap").arg(job_domain()).arg(plist);
+        succeeded(&bootstrap.output().unwrap());
+        opened
+    }
+
+    /// Whether the plist of the job the test loaded is still where the earlier release wrote it.
+    pub fn job_plist_stays(&self) -> bool {
+        self.job_made.as_ref().is_some_and(|plist| plist.exists())
+    }
+
+    /// The bundle beside the built executables with no app of it running and no job of its label
+    /// loaded. An app or a job of the build's that is there already is somebody's, so the test
+    /// stops rather than drive it.
+    fn none(label: &str) -> Self {
+        let alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+        let built = Path::new(env!("CARGO_BIN_EXE_flightdeck"));
+        let bundle = built.with_file_name("Flightdeck.app");
+        assert!(bundle.exists(), "run it with just launch-check");
+        let before = seen();
+        assert_eq!(before.listed(), &serde_json::json!([]), "{before:?}");
+        assert!(!before.launchd_holds(), "{before:?}");
+        let folder = scratch::directory().join(label);
+        std::fs::create_dir_all(&folder).unwrap();
+        let log = log();
+        Self {
+            bundle,
+            folder,
+            log_made: (!log.exists()).then_some(log),
+            job_made: None,
+            _alone: alone,
+        }
     }
 
     /// Opens the bundle again, as a click on the icon of an app that runs does.
@@ -101,6 +143,7 @@ impl Drop for Opened {
                 0
             };
             if gone == 2 {
+                self.drop_job();
                 if let Some(log) = &self.log_made {
                     std::fs::remove_file(log).unwrap();
                 }
@@ -113,11 +156,48 @@ impl Drop for Opened {
     }
 }
 
+impl Opened {
+    /// Unloads the job the test loaded and deletes its plist, where the app left either.
+    fn drop_job(&self) {
+        let Some(plist) = &self.job_made else {
+            return;
+        };
+
+        if seen().launchd_holds() {
+            let mut bootout = Command::new("/bin/launchctl");
+            bootout
+                .arg("bootout")
+                .arg(format!("{}/{JOB_LABEL}", job_domain()));
+            succeeded(&bootout.output().unwrap());
+        }
+        if plist.exists() {
+            std::fs::remove_file(plist).unwrap();
+        }
+    }
+}
+
+/// The label of a test build's job, which is its bundle's identifier.
+const JOB_LABEL: &str = "dev.flightdeck.desktop.build";
+
+/// Where an earlier release wrote the plist of a test build's job.
+fn job_plist() -> PathBuf {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let folder = home.join("Library/Application Support/Flightdeck");
+    folder.join(format!("{JOB_LABEL}.plist"))
+}
+
+/// The user's graphical session, as `launchctl` names it.
+fn job_domain() -> String {
+    let user = Command::new("/usr/bin/id").arg("-u").output().unwrap();
+    succeeded(&user);
+    format!("gui/{}", String::from_utf8(user.stdout).unwrap().trim())
+}
+
 /// The file a test build's app writes what it says to, since macOS discards the output of an app
 /// Launch Services starts.
 fn log() -> PathBuf {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap());
-    home.join("Library/Logs/dev.flightdeck.desktop.build.log")
+    home.join(format!("Library/Logs/{JOB_LABEL}.log"))
 }
 
 /// How many bytes the app's log holds, none where it is not there.
@@ -140,6 +220,11 @@ impl Seen {
     pub fn windows(&self) -> usize {
         let windows = self.0["apps"][0]["windows"].as_array();
         windows.map_or(0, Vec::len)
+    }
+
+    /// Whether launchd holds a job of the build's label, running or not.
+    pub fn launchd_holds(&self) -> bool {
+        self.0["launchd_holds"].as_bool().unwrap()
     }
 
     /// The apps Launch Services lists, each with whether it finished launching and whether its

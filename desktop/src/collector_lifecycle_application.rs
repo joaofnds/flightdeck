@@ -22,7 +22,7 @@ const UNSEEN_TICK_INTERVAL: Duration = Duration::from_secs(1);
 
 struct Collection {
     session: Box<RecordingProcess>,
-    /// What ticks the recording, that of the agent until its first window brings its own.
+    /// What ticks the recording, that of the app until its first window brings its own.
     ticks: Option<RecordingTicks>,
     /// Runs only while the page settles, and is suspended the rest of the time.
     quick_timer: Option<Timer>,
@@ -71,7 +71,7 @@ impl Ticks for Timer {
     }
 }
 
-/// Ticks the recording while the agent runs without a window, including after a crash restart.
+/// Ticks the recording while the app runs without a window, including after a crash restart.
 /// The first window's timer takes over when it starts ticking the recording with its page.
 pub(super) fn start_recording_timer(
     cx: &mut App,

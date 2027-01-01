@@ -1,6 +1,6 @@
 use std::os::unix::fs::PermissionsExt;
 
-use super::{prepare, start};
+use super::{prepare, run_report, start};
 use crate::performance::Options;
 use crate::time_range::Range;
 
@@ -24,8 +24,8 @@ fn a_first_launch_can_open_the_recording_before_preferences_are_saved() {
 
 #[test]
 fn a_launch_closes_the_users_folder_to_everyone_else() {
-    // Goal: the private histories take the folder whoever made it, since registering the launch
-    // agent makes it first, at the mode the umask leaves.
+    // Goal: the private histories take the folder whoever made it, since an earlier release made
+    // it for its launchd job's plist, at the mode the umask leaves.
     // Method: make the folder open to others and prepare a launch over it.
     let home = scratch::directory().join("open-folder");
     let support = home.join("Library/Application Support/Flightdeck");
@@ -59,32 +59,6 @@ fn a_plain_launch_uses_only_its_recording_and_preferences() {
 }
 
 #[test]
-fn an_agent_reopens_over_its_named_files_without_the_users_preferences() {
-    // Prepare the agent with an explicit destination and check what survives closing its window.
-    let options = options_of(&["--agent", "--files", "/tmp/files"]);
-
-    let (installed, files) = prepare(&options, None).unwrap();
-
-    assert_eq!(installed.reopening.unwrap().files, files);
-    assert_eq!(installed.preferences_path, None);
-}
-
-#[test]
-fn an_agent_that_takes_commands_is_the_one_a_user_has() {
-    // Goal: a check of the agent's life meets the agent users have, its menu bar item included,
-    // while a window started only to be driven stays out of the user's menu bar.
-    // Method: prepare both with a socket and read what each reopens as.
-    let agent = options_of(&["--agent", "--files", "/tmp/files", "--control", "/tmp/s"]);
-    let driven = options_of(&["--files", "/tmp/files", "--control", "/tmp/s"]);
-
-    let (agent, _) = prepare(&agent, None).unwrap();
-    let (driven, _) = prepare(&driven, None).unwrap();
-
-    assert!(!agent.reopening.unwrap().controlled);
-    assert!(driven.reopening.unwrap().controlled);
-}
-
-#[test]
 fn a_closed_start_reopens_over_its_named_files() {
     // Goal: an app that came back with its window closed has a window to show once the user
     // opens it again.
@@ -99,13 +73,62 @@ fn a_closed_start_reopens_over_its_named_files() {
 #[test]
 fn a_closed_start_that_takes_commands_is_the_one_a_user_has() {
     // Goal: a check of the app's return after a crash meets the app users have, its menu bar
-    // item included.
-    // Method: prepare a closed start with a socket and read what it reopens as.
-    let options = options_of(&["--files", "/tmp/files", "--control", "/tmp/s", "--closed"]);
+    // item included, while a window started only to be driven stays out of the user's menu bar.
+    // Method: prepare both with a socket and read what each reopens as.
+    let closed = options_of(&["--files", "/tmp/files", "--control", "/tmp/s", "--closed"]);
+    let driven = options_of(&["--files", "/tmp/files", "--control", "/tmp/s"]);
 
-    let (installed, _) = prepare(&options, None).unwrap();
+    let (closed, _) = prepare(&closed, None).unwrap();
+    let (driven, _) = prepare(&driven, None).unwrap();
 
-    assert!(!installed.reopening.unwrap().controlled);
+    assert!(!closed.reopening.unwrap().controlled);
+    assert!(driven.reopening.unwrap().controlled);
+}
+
+/// The alerts shown.
+#[derive(Default)]
+struct Shown(Vec<String>);
+
+impl crate::agent::alert::Alerting for Shown {
+    fn notice(&mut self, header: &str, message: &str) -> std::io::Result<()> {
+        self.0.push(format!("{header}: {message}"));
+        Ok(())
+    }
+}
+
+#[test]
+fn a_start_macos_made_that_failed_shows_the_user_why() {
+    // Goal: an app opened from Finder that cannot start says why, since macOS discards what it
+    // prints and the user would otherwise see an icon come and go.
+    // Method: report a failed start of an app whose output goes to its log.
+    let mut shown = Shown::default();
+
+    run_report(&Err("HOME is unavailable".into()), true, &mut shown);
+
+    assert_eq!(shown.0, ["Flightdeck could not start: HOME is unavailable"]);
+}
+
+#[test]
+fn a_start_from_a_terminal_that_failed_shows_no_alert() {
+    // Goal: a start whose output the user reads, as a terminal's or a check's, says why there
+    // and puts no alert on the screen.
+    // Method: report a failed start of an app whose output goes where it was sent.
+    let mut shown = Shown::default();
+
+    run_report(&Err("HOME is unavailable".into()), false, &mut shown);
+
+    assert_eq!(shown.0, Vec::<String>::new());
+}
+
+#[test]
+fn a_start_that_ran_shows_no_alert() {
+    // Goal: an app that ran and quit ends with nothing on the screen.
+    // Method: report a start that succeeded.
+    let mut shown = Shown::default();
+
+    run_report(&Ok(()), true, &mut shown);
+
+    assert_eq!(shown.0, Vec::<String>::new());
 }
 
 #[test]

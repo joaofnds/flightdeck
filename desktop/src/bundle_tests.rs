@@ -305,7 +305,7 @@ fn rebuilt_bundle_replaces_each_executable_with_a_new_file() {
 #[test]
 fn a_bundle_other_than_the_release_s_carries_an_identifier_of_its_own() {
     // Goal: a bundle a contributor builds is never taken for the installed app, by Launch
-    // Services, by defaults or by the app's launch agent.
+    // Services, by defaults or by the app's log.
     // Method: package a build bundle and read its identifier with plutil.
     let fixture = Fixture::new();
 

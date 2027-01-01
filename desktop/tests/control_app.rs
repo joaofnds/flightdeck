@@ -301,7 +301,7 @@ usage user_ns 300000000
     }
 
     #[test]
-    #[ignore = "it takes the screen for a moment; run it with just agent-check"]
+    #[ignore = "it takes the screen for a moment; run it with just launch-check"]
     fn a_shown_window_goes_to_full_screen_and_back() {
         // Goal: a check moves on once the window is where it asked for it. macOS ignores a way back
         // asked for during the way there, so an early answer would leave the window in full screen.

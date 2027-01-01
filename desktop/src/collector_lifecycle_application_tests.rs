@@ -37,7 +37,7 @@ fn start_paced(app: &mut App, held: &HeldTick) -> Paced {
 
 #[gpui::test]
 fn the_recording_ticks_with_no_window_at_each_tick_of_its_source(cx: &mut TestAppContext) {
-    // Goal: an agent with no window records, since each tick of its source ticks the session.
+    // Goal: an app with no window records, since each tick of its source ticks the session.
     // Method: install a session whose collector path names nothing, start its ticks from a
     // source this test holds, send one tick, and read the status before and after.
     install_missing(cx);

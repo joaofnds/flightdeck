@@ -18,8 +18,6 @@ pub struct Options {
     pub control: Option<std::path::PathBuf>,
     /// The text whose stated seconds an automation build shows as they pass, in place of the Mac's.
     pub play: Option<std::path::PathBuf>,
-    /// What the launch asks of the app's launch agent, if anything.
-    pub agent: Option<crate::agent::Request>,
     /// Whether the launch named no argument, as an open from Finder or the Dock does, so it asks
     /// for the user's own window and nothing else.
     pub bare: bool,
@@ -73,7 +71,6 @@ impl Options {
             seconds: None,
             control: None,
             play: None,
-            agent: None,
             bare: arguments.is_empty(),
             closed: false,
         };
@@ -88,7 +85,6 @@ impl Options {
             position = options.parse_argument(arguments, position)?;
         }
         options.validate_closed(arguments.len())?;
-        options.validate_agent(arguments.len())?;
         options.validate_seconds()?;
         options.validate_observed()?;
         options.validate_files()?;
@@ -103,28 +99,6 @@ impl Options {
             return Err("--process-history needs a live --files PATH/recording".into());
         }
         Ok(options)
-    }
-
-    /// The agent runs the user's own window and nothing else, so `--agent` and
-    /// `--agent-register` take nothing but the files the agent records in place of the user's
-    /// own, with the socket a check drives it by, and `--agent-unregister` takes nothing, since
-    /// the label alone names what it undoes.
-    fn validate_agent(&self, argument_count: usize) -> Result<(), &'static str> {
-        let Some(request) = self.agent else {
-            return Ok(());
-        };
-        if argument_count == 1 {
-            return Ok(());
-        }
-        let named = usize::from(self.files.is_some()) + usize::from(self.control.is_some());
-        let recorded = self.files.is_some() && argument_count == 1 + 2 * named;
-        if request != crate::agent::Request::Unregister && recorded {
-            return Ok(());
-        }
-        Err(
-            "--agent and --agent-register take nothing but --files PATH and --control SOCKET, and \
-             --agent-unregister nothing",
-        )
     }
 
     /// A closed start opens no window, so `--closed` takes nothing but the files the app records
@@ -227,9 +201,6 @@ impl Options {
                 self.seconds = Some(seconds);
             }
             "--closed" => self.closed = true,
-            "--agent" => self.parse_agent(crate::agent::Request::Run)?,
-            "--agent-register" => self.parse_agent(crate::agent::Request::Register)?,
-            "--agent-unregister" => self.parse_agent(crate::agent::Request::Unregister)?,
             "--files" => {
                 if self.files.is_some() {
                     return Err("--files is given once".into());
@@ -243,14 +214,6 @@ impl Options {
             _ => return Err(format!("unknown flag {flag}").into()),
         }
         Ok(position)
-    }
-
-    fn parse_agent(&mut self, request: crate::agent::Request) -> Result<(), &'static str> {
-        if self.agent.is_some() {
-            return Err("--agent, --agent-register and --agent-unregister are given alone");
-        }
-        self.agent = Some(request);
-        Ok(())
     }
 }
 
@@ -308,10 +271,6 @@ fn parse_argument_help() -> ! {
          [--play READINGS] (with --files; automation builds: shows a text's stated seconds)"
     );
     println!(
-        "[--agent | --agent-register] [--files PATH [--control SOCKET]] | --agent-unregister \
-         (the launch agent)"
-    );
-    println!(
         "--closed [--files PATH [--control SOCKET]] (the window closed until asked for, as an app \
          comes back after a crash)"
     );
@@ -327,21 +286,9 @@ mod tests {
     use super::Options;
 
     #[test]
-    fn an_agent_takes_the_files_it_records() {
-        // Goal: launchd starts the agent on the files its plist names.
-        // Method: parse the agent's arguments with the files it records.
-        let arguments = ["--agent", "--files", "/scratch/f"];
-
-        let options = Options::parse_arguments(&arguments.map(str::to_owned)).unwrap();
-
-        assert_eq!(options.agent, Some(crate::agent::Request::Run));
-        assert_eq!(options.files, Some(std::path::PathBuf::from("/scratch/f")));
-    }
-
-    #[test]
     fn a_launch_that_names_no_argument_is_bare() {
         // Goal: an open from Finder, which names no argument, is told from one that asks for
-        // something, which runs in place.
+        // something, since only the first comes back after a crash.
         // Method: parse no arguments, then one.
         let bare = Options::parse_arguments(&[]).unwrap();
         let named = Options::parse_arguments(&["--page".to_owned(), "memory-dashboard".to_owned()])
@@ -349,53 +296,6 @@ mod tests {
 
         assert!(bare.bare);
         assert!(!named.bare);
-    }
-
-    macro_rules! agent_refused_with {
-        ($($name:ident: $flags:expr;)*) => {$(
-            #[test]
-            fn $name() {
-                // Goal: the agent runs the user's own window only, so an option that makes another
-                // window is refused rather than registered and then dropped.
-                // Method: parse the agent's flag beside the option.
-                let arguments: Vec<String> = $flags.iter().map(|flag| flag.to_string()).collect();
-
-                let parsed = Options::parse_arguments(&arguments);
-
-                assert_eq!(
-                    parsed.err().map(|error| error.to_string()),
-                    Some(
-                        "--agent and --agent-register take nothing but --files PATH and \
-                         --control SOCKET, and --agent-unregister nothing"
-                            .to_owned()
-                    )
-                );
-            }
-        )*};
-    }
-
-    agent_refused_with! {
-        an_agent_with_a_page_is_refused: ["--agent-register", "--page", "memory-dashboard"];
-        an_agent_with_minutes_is_refused: ["--agent", "--minutes", "15"];
-        an_agent_with_a_timed_run_is_refused: ["--agent", "--seconds", "5"];
-        an_agent_with_files_and_a_page_is_refused:
-            ["--agent", "--files", "/scratch/f", "--page", "memory-dashboard"];
-        an_agent_with_a_socket_and_no_files_is_refused: ["--agent", "--control", "/scratch/s"];
-        an_unregistering_with_files_is_refused: ["--agent-unregister", "--files", "/scratch/f"];
-    }
-
-    #[test]
-    fn two_agent_requests_are_refused() {
-        // Goal: a launch asks one thing of the agent.
-        // Method: parse two of its flags.
-        let arguments = ["--agent", "--agent-register"].map(str::to_owned);
-
-        let parsed = Options::parse_arguments(&arguments);
-
-        assert_eq!(
-            parsed.err().map(|error| error.to_string()),
-            Some("--agent, --agent-register and --agent-unregister are given alone".to_owned())
-        );
     }
 
     #[test]
@@ -443,7 +343,6 @@ mod tests {
         a_closed_start_with_a_timed_run_is_refused:
             ["--closed", "--files", "/scratch/f", "--seconds", "5"];
         a_closed_start_given_twice_is_refused: ["--closed", "--closed"];
-        a_closed_agent_is_refused: ["--closed", "--agent"];
     }
 
     macro_rules! closed_arguments {
@@ -579,7 +478,6 @@ mod tests {
             &["--files", "/tmp/files"],
             &["--files", "/tmp/recording", "--play", "readings"],
             &["--files", "/tmp/recording", "--process-history"],
-            &["--files", "/tmp/recording", "--agent"],
         ] {
             let mut arguments = vec!["--process-history".to_owned()];
             arguments.extend(flags.iter().map(ToString::to_string));

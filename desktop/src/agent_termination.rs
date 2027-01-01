@@ -1,7 +1,8 @@
-//! SIGTERM as a Quit. launchd stops a job with SIGTERM, at a bootout and at a logout, so the
-//! agent ends then as a Quit ends it, recording stopped, with status 0, which `KeepAlive` leaves
-//! stopped. The signal's handler only writes a byte to a pipe, which is all a handler may safely
-//! do, and the run loop of the thread that installed it reads the pipe and calls back there.
+//! SIGTERM as a Quit. A `kill` and a shutdown stop a process with SIGTERM, so the app ends then
+//! as a Quit ends it, recording stopped and its watcher ended first, and does not come back as it
+//! does after a crash. The signal's handler only writes a byte to a pipe, which is all a handler
+//! may safely do, and the run loop of the thread that installed it reads the pipe and calls back
+//! there.
 
 use std::ffi::{c_int, c_void};
 use std::io;

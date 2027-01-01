@@ -3,6 +3,9 @@ use std::path::{Path, PathBuf};
 
 use gpui::{App, WindowOptions, px, size};
 
+use crate::agent::alert::{Alerting, UserNotifications};
+use crate::agent::bundle::Bundle;
+use crate::agent::launchctl::Launchctl;
 use crate::live_board::WINDOW_SIZE_MIN;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboards::DASHBOARDS;
@@ -11,8 +14,6 @@ use crate::live_routes::ROUTES;
 use crate::performance::Options;
 use crate::time_range::Range;
 
-#[path = "live_launch_agent.rs"]
-mod agent;
 #[path = "live_app_nap.rs"]
 mod app_nap;
 #[path = "live_background.rs"]
@@ -67,15 +68,70 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
         run_refuse_automation(options)?;
     }
 
-    match agent::launch(options)? {
-        agent::Next::Exit => return Ok(()),
-        agent::Next::Agent(label) => return agent::run(options, label),
-        agent::Next::InPlace => {}
+    let logged = match Bundle::main()? {
+        Some(bundle) => run_bundle(&bundle),
+        None => false,
+    };
+    let ran = if options.closed {
+        closed::run(options, logged)
+    } else {
+        run_window(options, logged)
+    };
+    run_report(&ran, logged, &mut UserNotifications);
+    ran
+}
+
+/// Readies a start from `bundle` and says whether what the app says goes to its log, which it
+/// does where macOS gave it nowhere to go. It removes the launchd job an earlier release kept
+/// its app running by, since the app macOS starts is now the app, and a job left would be a
+/// second thing macOS lists. An app that could do neither runs all the same.
+fn run_bundle(bundle: &Bundle) -> bool {
+    let home = match crate::agent::account_home() {
+        Ok(home) => home,
+        Err(error) => {
+            eprintln!("Flightdeck writes no log: {error}");
+            return false;
+        }
+    };
+    let logged = match crate::agent::log_open(&bundle.label, &home.join("Library/Logs")) {
+        Ok(logged) => logged,
+        Err(error) => {
+            eprintln!("Flightdeck writes no log: {error}");
+            false
+        }
+    };
+    let removed = crate::agent::earlier_remove(
+        &bundle.label,
+        &home.join("Library/Application Support/Flightdeck"),
+        &home.join("Library/LaunchAgents"),
+        &mut Launchctl::new(),
+    );
+    if let Err(error) = removed {
+        eprintln!("Flightdeck could not remove the launchd job an earlier release left: {error}");
     }
-    let logged = run_log();
-    if options.closed {
-        return closed::run(options, logged);
+    logged
+}
+
+/// Shows the user why a start failed where nothing else would: macOS discards what an app it
+/// opened prints, so where the app's output goes to its log, a start that fails ends unseen.
+fn run_report(
+    ran: &Result<(), Box<dyn std::error::Error>>,
+    logged: bool,
+    alerting: &mut impl Alerting,
+) {
+    let Err(error) = ran else {
+        return;
+    };
+
+    if logged
+        && let Err(alerted) = alerting.notice("Flightdeck could not start", &error.to_string())
+    {
+        eprintln!("Flightdeck could not show its alert: {alerted}");
     }
+}
+
+/// Runs the app with its window open from the start.
+fn run_window(options: &Options, logged: bool) -> Result<(), Box<dyn std::error::Error>> {
     let control = control(options)?;
     let (installed, files) = prepare(options, std::env::var_os("HOME").as_deref())?;
     let controlled = control.is_some();
@@ -101,27 +157,6 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     Ok(())
-}
-
-/// Whether what a bundle's app says goes to its log, which it does where macOS gave it nowhere to
-/// go. An app that could open no log runs all the same.
-fn run_log() -> bool {
-    match run_log_open() {
-        Ok(logged) => logged,
-        Err(error) => {
-            eprintln!("Flightdeck writes no log: {error}");
-            false
-        }
-    }
-}
-
-fn run_log_open() -> Result<bool, Box<dyn std::error::Error>> {
-    let Some(bundle) = crate::agent::bundle::Bundle::main()? else {
-        return Ok(false);
-    };
-
-    let logs = crate::agent::account_home()?.join("Library/Logs");
-    Ok(crate::agent::log_open(&bundle.label, &logs)?)
 }
 
 /// Refuses what only a check of the app asks for, since the app a release ships takes no commands
@@ -393,9 +428,9 @@ fn played(
     }))
 }
 
-/// Prepare the same recording for a plain launch and the launch agent. A launch naming
-/// files keeps its data separate from the user's preferences and recording, and preferences only
-/// where it names a folder for them.
+/// Prepare the same recording for a launch with its window open and one with it closed. A launch
+/// naming files keeps its data separate from the user's preferences and recording, and
+/// preferences only where it names a folder for them.
 fn prepare(
     options: &Options,
     home: Option<&std::ffi::OsStr>,
@@ -422,16 +457,14 @@ fn prepare(
             Some(support.join(preferences::FILE_NAME)),
         )
     };
-    let agent = options.agent == Some(crate::agent::Request::Run);
-    // An agent or a closed start that takes commands is otherwise the one a user has, menu bar
-    // item included, since its life is what the commands are there to check.
-    let users = agent || options.closed;
-    let controlled = options.control.is_some() && !users;
-    let reopening =
-        (options.files.is_none() || controlled || users).then(|| background::Reopening {
-            files: files.clone(),
-            controlled,
-        });
+    // A closed start that takes commands is otherwise the one a user has, menu bar item
+    // included, since its life is what the commands are there to check.
+    let controlled = options.control.is_some() && !options.closed;
+    let reopens = options.files.is_none() || controlled || options.closed;
+    let reopening = reopens.then(|| background::Reopening {
+        files: files.clone(),
+        controlled,
+    });
     let played = played(options)?;
     let recorder = if played.is_some() {
         "recording_play"
@@ -473,22 +506,19 @@ fn prepare_returning(
     let Some(arguments) = options.closed_arguments()? else {
         return Ok(None);
     };
-    let Some(bundle) = crate::agent::bundle::Bundle::main()? else {
+    let Some(bundle) = Bundle::main()? else {
         return Ok(None);
     };
 
-    let contents = collector::helpers::bundle_contents(&bundle.executable);
-    let bundle = contents
-        .and_then(Path::parent)
-        .ok_or("Flightdeck's bundle has no folder")?;
+    let folder = bundle.folder().ok_or("Flightdeck's bundle has no folder")?;
     Ok(Some(crate::relaunch::Relaunch {
-        bundle: bundle.to_path_buf(),
+        bundle: folder.to_path_buf(),
         arguments,
     }))
 }
 
-/// Closes `folder` to everyone but its user. A first start registers the launch agent before it
-/// prepares, which makes the folder at the mode the umask leaves.
+/// Closes `folder` to everyone but its user. An earlier release wrote its launchd job's plist
+/// there before it prepared, which made the folder at the mode the umask leaves.
 fn prepare_folder(folder: &Path) -> std::io::Result<()> {
     let folder = std::fs::OpenOptions::new()
         .read(true)

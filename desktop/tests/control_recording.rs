@@ -26,12 +26,12 @@ fn a_build_without_the_automation_feature_plays_and_obeys_nothing() {
     // Goal: the app a release ships shows only what the Mac read and takes no command, since
     // both are for a check of the app and neither is for its user.
     // Method: start `flightdeck` without the feature to play a text, to open a socket and to
-    // register an agent that opens one, and read how each ends and that none left a recording.
+    // open one with its window closed, and read how each ends and that none left a recording.
     let folder = std::env::temp_dir().join(format!("flightdeck-refused-{}", std::process::id()));
     let asked: [&[&str]; 3] = [
         &["--play", "/tmp/none.txt"],
         &["--control", "/tmp/none.sock"],
-        &["--control", "/tmp/none.sock", "--agent-register"],
+        &["--control", "/tmp/none.sock", "--closed"],
     ];
     for options in asked {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_flightdeck"))

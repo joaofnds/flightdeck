@@ -24,7 +24,7 @@ pub(super) fn run(options: &Options, logged: bool) -> Result<(), Box<dyn std::er
 
 /// What an app with no window runs on, and the app it runs in, which opens its window when the
 /// user opens the app again.
-pub(super) fn prepare(
+fn prepare(
     options: &Options,
 ) -> Result<(Installed, Option<Control>, gpui::Application), Box<dyn std::error::Error>> {
     let control = super::control(options)?;
@@ -44,7 +44,7 @@ pub(super) fn prepare(
 
 /// Records with no window, and says whether it does. A recording that cannot tick shows the
 /// user why and quits the app.
-pub(super) fn record(cx: &mut App) -> bool {
+fn record(cx: &mut App) -> bool {
     let started = collection::start_recording_timer(cx, collection::start_recording_timer_ticks);
     let Err(error) = started else {
         return true;

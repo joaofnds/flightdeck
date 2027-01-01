@@ -2,7 +2,7 @@
 //! what macOS then runs. The app has the build's own identity and records into files of its own,
 //! so an installed Flightdeck is never touched. It shows a window, and each test that lets the app
 //! crash waits out the seconds a crash at the start takes, so it runs only where it is asked for:
-//! `just agent-check`.
+//! `just launch-check`.
 
 #[cfg(test)]
 #[cfg(feature = "automation")]
@@ -26,7 +26,7 @@ mod automation {
     const RETURN_PASSED: Duration = Duration::from_secs(4);
 
     #[test]
-    #[ignore = "it opens an app through Launch Services; run it with just agent-check"]
+    #[ignore = "it opens an app through Launch Services; run it with just launch-check"]
     fn macos_lists_an_opened_app_once_and_launched() {
         // Goal: the process macOS starts is the app, so macOS lists one Flightdeck, which finished
         // launching and whose process lives. An app that stops short of it bounces in the Dock,
@@ -46,7 +46,7 @@ mod automation {
     }
 
     #[test]
-    #[ignore = "it opens an app through Launch Services; run it with just agent-check"]
+    #[ignore = "it opens an app through Launch Services; run it with just launch-check"]
     fn an_app_started_closed_records_with_no_window() {
         // Goal: an app that comes back after a crash takes no window the user did not ask for.
         // Method: start the app closed and count its windows once it records.
@@ -58,7 +58,7 @@ mod automation {
     }
 
     #[test]
-    #[ignore = "it opens an app through Launch Services; run it with just agent-check"]
+    #[ignore = "it opens an app through Launch Services; run it with just launch-check"]
     fn an_app_started_closed_shows_its_window_when_opened_again() {
         // Goal: a click on the icon of the app that runs shows its window and starts no second
         // app.
@@ -73,7 +73,7 @@ mod automation {
     }
 
     #[test]
-    #[ignore = "it opens an app through Launch Services; run it with just agent-check"]
+    #[ignore = "it opens an app through Launch Services; run it with just launch-check"]
     fn an_app_that_crashed_comes_back_closed_and_recording() {
         // Goal: a crash costs the recording seconds, not the hours until the user notices.
         // Method: kill the app as a crash does and wait for another process to record seconds
@@ -100,7 +100,7 @@ mod automation {
     }
 
     #[test]
-    #[ignore = "it opens an app through Launch Services; run it with just agent-check"]
+    #[ignore = "it opens an app through Launch Services; run it with just launch-check"]
     fn an_app_that_came_back_shows_its_window_when_opened_again() {
         // Goal: the app that came back is the one a click on the icon reaches, so the user gets
         // their window from it and no second app.
@@ -122,7 +122,7 @@ mod automation {
     }
 
     #[test]
-    #[ignore = "it opens an app through Launch Services; run it with just agent-check"]
+    #[ignore = "it opens an app through Launch Services; run it with just launch-check"]
     fn an_app_the_user_quit_stays_quit() {
         // Goal: a Quit ends Flightdeck until the user opens it, however long it ran.
         // Method: pick Quit in the menu bar item's menu and look for an app after the time one
@@ -139,7 +139,7 @@ mod automation {
     }
 
     #[test]
-    #[ignore = "it opens an app through Launch Services; run it with just agent-check"]
+    #[ignore = "it opens an app through Launch Services; run it with just launch-check"]
     fn an_app_told_to_end_stays_quit() {
         // Goal: SIGTERM, which `kill` and a shutdown send, ends Flightdeck as a Quit does, with
         // its recording sealed and no app coming back.
@@ -156,7 +156,7 @@ mod automation {
     }
 
     #[test]
-    #[ignore = "it opens an app through Launch Services; run it with just agent-check"]
+    #[ignore = "it opens an app through Launch Services; run it with just launch-check"]
     fn an_opened_app_writes_what_it_says_to_its_log() {
         // Goal: what the app and its recorder say can be read after the fact, though macOS
         // discards the output of an app Launch Services starts.
@@ -169,5 +169,28 @@ mod automation {
 
         seen_once("it quit", |seen| seen.listed() == &json!([]));
         assert!(logged_bytes() > before);
+    }
+
+    #[test]
+    #[ignore = "it opens an app through Launch Services; run it with just launch-check"]
+    fn a_job_an_earlier_release_left_starts_the_app_and_goes() {
+        // Goal: an update from a release that kept its app running as a launchd job leaves one
+        // app and no job. launchd starts this release from that job where the earlier app ran when
+        // its bundle was replaced, and a job that stayed would be a second thing macOS lists.
+        // Method: load a job as that release wrote it, which launchd starts, and read what macOS
+        // lists and launchd holds once the app records.
+        let app = Opened::by_earlier_job("earlier");
+
+        let seen = seen_once("it records with no job", |seen| {
+            seen.records() && !seen.launchd_holds() && seen.listed()[0]["ready"] == true
+        });
+
+        let pid = seen.pid().unwrap();
+        assert_eq!(
+            seen.listed(),
+            &json!([{"pid": pid, "ready": true, "exited": false}])
+        );
+        assert_eq!(seen.windows(), 0);
+        assert!(!app.job_plist_stays());
     }
 }

@@ -5,14 +5,16 @@
 //! again, with its window closed. At a Quit the app ends the watcher first. Chromium's relauncher
 //! and Sparkle's Autoupdate wait on their app's end from a helper in the same way.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use gpui::App;
+
+use crate::agent::bundle::Bundle;
 
 #[cfg(test)]
 #[path = "relaunch_tests.rs"]
@@ -21,6 +23,10 @@ mod tests;
 /// The first argument of the watcher's run, which the bundle's path and the arguments of the app
 /// that comes back follow.
 pub const FLAG: &str = "--relaunch";
+
+/// The first argument of the start a launchd job makes that an earlier release left, which kept
+/// its app running as that job. The words its plist named follow it.
+pub const EARLIER_FLAG: &str = "--agent";
 
 /// How long an app must have run for its end to bring it back. One that ends sooner crashed as
 /// it started and would again, so it stays down. launchd holds back a job's restart by the same
@@ -91,10 +97,29 @@ pub fn run() -> io::Result<()> {
     }
 }
 
+/// Runs this process as the launchd job an earlier release left, which launchd starts at a login
+/// and after a crash of the app that release ran: it has Launch Services open the bundle's app,
+/// closed, in this process's place. The app that opens is the one macOS lists, and it removes
+/// the job. The job ends as `open` does, cleanly, so launchd starts it no more.
+pub fn run_earlier() -> Result<(), Box<dyn std::error::Error>> {
+    let bundle = Bundle::main()?.ok_or("--agent starts only the app of a bundle")?;
+    let folder = bundle.folder().ok_or("Flightdeck's bundle has no folder")?;
+    Err(earlier_open(folder, std::env::args_os().skip(2))
+        .exec()
+        .into())
+}
+
+/// What opens the app of `bundle` closed, on the `words` the job's plist named.
+fn earlier_open(bundle: &Path, words: impl Iterator<Item = OsString>) -> Command {
+    open(
+        bundle.as_os_str(),
+        words.chain([OsString::from("--closed")]),
+    )
+}
+
 /// Waits for `input` to end, which is the app's end, and gives what opens the bundle `words`
 /// starts with, on the arguments that follow it: nothing where the app ran less than
-/// `LIVED_MIN` by `now`. It is a new app, since Launch Services may still list the one that
-/// ended and would otherwise hand the open to it, and it stays behind whatever has the screen.
+/// `LIVED_MIN` by `now`.
 fn watch(
     mut words: impl Iterator<Item = OsString>,
     input: &mut impl Read,
@@ -114,10 +139,17 @@ fn watch(
     if now().duration_since(started) < LIVED_MIN {
         return Ok(None);
     }
+    Ok(Some(open(&bundle, words)))
+}
+
+/// What has Launch Services start the app of `bundle` on `arguments`. It is a new app, since
+/// Launch Services may still list one that ended and would otherwise hand the open to it, and it
+/// stays behind whatever has the screen.
+fn open(bundle: &OsStr, arguments: impl Iterator<Item = OsString>) -> Command {
     let mut open = Command::new("/usr/bin/open");
     open.args(["-n", "-g"])
         .arg(bundle)
         .arg("--args")
-        .args(words);
-    Ok(Some(open))
+        .args(arguments);
+    open
 }

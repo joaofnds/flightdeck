@@ -6,7 +6,7 @@
 //! app running: `flightctl --recording PATH --command page` starts the `flightdeck` beside it for
 //! the run, which opens no window and ends with the run. `flightctl --installed release` says
 //! whether the app a release installed runs, which takes no commands, and `--installed build` says
-//! it of a build's own agent.
+//! it of a build's own bundle.
 
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;

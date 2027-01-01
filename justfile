@@ -54,22 +54,6 @@ icon:
     done && \
     iconutil --convert icns --output desktop/Flightdeck.icns "$icons"
 
-# A test build's agent runs from target/debug/Flightdeck.app, under the build's identity, so it
-# never takes over an installed Flightdeck's agent, and on files of its own, so it never records
-# into the user's. Registration starts it for this login session. Use `just agent-unregister`
-# to stop it and remove its plist. The bundle packages every helper, so the recipe builds them all.
-# Register a test build of the app as a launch agent recording into `files`.
-agent-register files: sweep
-    cargo build --locked -p collector --bin collector --bin recording_build
-    cargo build --locked --manifest-path desktop/Cargo.toml --bin flightdeck
-    target/debug/flightdeck --bundle
-    target/debug/Flightdeck.app/Contents/MacOS/flightdeck --agent-register --files "{{ files }}"
-
-# The agent's recording process is its child, so it ends with the agent.
-# Remove the test build's launch agent and its plist.
-agent-unregister:
-    target/debug/Flightdeck.app/Contents/MacOS/flightdeck --agent-unregister
-
 # The comparison must also refuse a helper whose bytes changed, so it runs once more with a
 # copy of the collector that has bytes added, in a directory of its own that it removes.
 # Package the app and check that the bundle carries the very executables the build made.
@@ -233,16 +217,16 @@ desktop-test: sweep
     TZ=Asia/Kolkata cargo test --locked --manifest-path desktop/Cargo.toml
     cargo run --locked --manifest-path desktop/Cargo.toml --bin text_backend_check -- --check
 
-# It loads a job into launchd, shows a window for about half a minute and takes the screen for a
-# moment, so no other recipe names it and CI runs it in a step of its own. It refuses to run beside
-# an agent `just agent-register` registered.
-# Follow a test build's launch agent through its life on this Mac, and its window to full screen.
-agent-check: sweep
+# It opens an app as a click on its icon does, loads a job into launchd for a moment, shows a
+# window for about half a minute and takes the screen for a moment, so no other recipe names it and
+# CI runs it in a step of its own.
+# Follow a test build's app from the moment macOS opens it, and its window to full screen.
+launch-check: sweep
     cargo build --locked -p collector --bin collector --bin recording_build
     cargo build --locked --manifest-path desktop/Cargo.toml
     target/debug/flightdeck --bundle
-    cargo test --locked --manifest-path desktop/Cargo.toml --test agent_app \
-        --test control_app --test launch_app -- --ignored
+    cargo test --locked --manifest-path desktop/Cargo.toml --test control_app --test launch_app \
+        -- --ignored
 
 # Both workspaces share one target directory, so each report has a directory of its own. The
 # root workspace's run goes first, since it builds the collector the desktop tests start.

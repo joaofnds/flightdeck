@@ -30,7 +30,7 @@ pub fn create() -> Result<(), Box<dyn std::error::Error>> {
 
     let profile = executable.parent().ok_or("Executable has no directory")?;
     // A test build's bundle stays beside its own build, so packaging a release never replaces
-    // the executable a test build's registered agent runs.
+    // the executable a test build's running app came from.
     let output = if cfg!(debug_assertions) {
         profile.join("Flightdeck.app")
     } else {
@@ -70,9 +70,9 @@ fn create_release() -> Result<Identity, &'static str> {
 }
 
 /// Who a bundle is to macOS: Launch Services routes an open to a running app of the same
-/// identifier, defaults keep a domain per identifier, and the app's launch agent takes it as its
-/// label. Only the bundle a release ships carries the release identity, so a bundle a contributor
-/// builds never shadows the installed app nor takes over its agent.
+/// identifier, defaults keep a domain per identifier, and the app names its log by it. Only the
+/// bundle a release ships carries the release identity, so a bundle a contributor builds never
+/// shadows the installed app nor writes to its log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Identity {
     /// The app users install, whose Info.plist is the repository's as it is.

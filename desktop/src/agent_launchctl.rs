@@ -1,6 +1,7 @@
 //! launchd through `launchctl`, in the user's graphical session.
 
 use std::io::{self, Read};
+#[cfg(any(test, feature = "automation"))]
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -30,7 +31,7 @@ pub(super) fn holds_of(status: Option<i32>) -> Option<bool> {
     }
 }
 
-/// The user's graphical session, `gui/<uid>`, where the agent runs.
+/// The user's graphical session, `gui/<uid>`, where launchd keeps the user's jobs.
 pub struct Launchctl {
     domain: String,
 }
@@ -55,6 +56,7 @@ impl Launchd for Launchctl {
         holds_of(status.code()).ok_or_else(|| failed("print", status, &error))
     }
 
+    #[cfg(any(test, feature = "automation"))]
     fn bootstrap(&mut self, plist: &Path) -> io::Result<()> {
         let plist = plist
             .to_str()
@@ -84,6 +86,7 @@ impl Launchd for Launchctl {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "automation"))]
     fn kickstart(&mut self, label: &Label) -> io::Result<()> {
         succeeded(
             "kickstart",

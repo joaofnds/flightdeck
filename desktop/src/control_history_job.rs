@@ -2,7 +2,10 @@
 //! on other cores and at a higher clock than the app, so a trial run from a shell would measure
 //! cores the app does not run on.
 use super::{benchmark, current_time, failure};
-use crate::agent::{self, Agent, Label, Launchd, bundle::Bundle, launchctl::Launchctl};
+use crate::agent::bundle::Bundle;
+use crate::agent::job::{self, Job};
+use crate::agent::launchctl::Launchctl;
+use crate::agent::{self, Label, Launchd};
 use bundle_environment::BUNDLE_ENVIRONMENT;
 use collector::benchmark::Workload;
 use collector::system::{FactText, System};
@@ -64,11 +67,9 @@ fn ends_within_its_hour(wall_second: u64) -> bool {
 fn run_through(launchd: &mut impl Launchd, root: &Path) -> Result<String, String> {
     let bundle = Bundle {
         label: Label::parse(LABEL)?,
-        release: false,
         executable: std::env::current_exe()
             .and_then(|path| path.canonicalize())
             .map_err(|error| error.to_string())?,
-        environment: vec![(BUNDLE_ENVIRONMENT.0.into(), BUNDLE_ENVIRONMENT.1.into())],
     };
     // Registering would end a job launchd holds, which may be a trial still measuring.
     if launchd
@@ -85,9 +86,10 @@ fn run_through(launchd: &mut impl Launchd, root: &Path) -> Result<String, String
     let listener = UnixListener::bind(&socket).map_err(|error| error.to_string())?;
     let socket = socket.to_str().ok_or("the socket's path is not text")?;
     let arguments = vec!["--descriptor-trial-job".to_owned(), socket.to_owned()];
-    let job = Agent::running(&bundle, arguments, root)?;
+    let environment = vec![(BUNDLE_ENVIRONMENT.0.into(), BUNDLE_ENVIRONMENT.1.into())];
+    let job = Job::running(&bundle, arguments, environment, root)?;
 
-    let answered = agent::register(&job, root, launchd)
+    let answered = job::register(&job, root, launchd)
         .map_err(|error| error.to_string())
         .and_then(|()| run_accept(&listener, START_LIMIT))
         .and_then(run_reply);
