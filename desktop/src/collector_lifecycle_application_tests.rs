@@ -1,7 +1,11 @@
+#[cfg(feature = "process-history")]
+use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 
 use gpui::{AppContext, TestAppContext};
 
+#[cfg(feature = "process-history")]
+use super::super::recording_process::HistoryScope;
 use super::super::recording_process::STARTING;
 use super::super::recording_process::tests::{collector_built, leader_of, signal};
 use super::*;
@@ -185,6 +189,63 @@ fn a_recording_about_to_begin_shows_no_error(cx: &mut TestAppContext) {
     assert_eq!(error(cx), None);
     assert!(cx.read(collector_status).is_some());
     cx.update(gpui::App::shutdown);
+}
+
+#[cfg(feature = "process-history")]
+#[gpui::test]
+fn clicking_on_turns_on_the_history_of_files(cx: &mut TestAppContext) {
+    // Goal: a user turns the history on with the pointer, where the commands of a driven app go
+    // past the click.
+    // Method: click On and then Off, which asks before it deletes only where the history is on.
+    let mut settings = history_settings(cx, "history-files-clicked");
+
+    click(&mut settings, "history-files-on");
+
+    click(&mut settings, "history-files-off");
+    assert!(settings.debug_bounds("history-files-delete").is_some());
+    assert!(settings.debug_bounds("history-network-delete").is_none());
+}
+
+#[cfg(feature = "process-history")]
+#[gpui::test]
+fn clicking_on_turns_on_the_history_of_internet_sockets(cx: &mut TestAppContext) {
+    // Goal and method as above, for the other history.
+    let mut settings = history_settings(cx, "history-network-clicked");
+
+    click(&mut settings, "history-network-on");
+
+    click(&mut settings, "history-network-off");
+    assert!(settings.debug_bounds("history-network-delete").is_some());
+    assert!(settings.debug_bounds("history-files-delete").is_none());
+}
+
+/// Settings of a window over a new recording with both histories off. Its recorder never starts, so
+/// nothing of this Mac is read.
+#[cfg(feature = "process-history")]
+fn history_settings(cx: &TestAppContext, folder: &str) -> gpui::VisualTestContext {
+    let recording = scratch::directory().join(folder).join("recording");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&recording)
+        .unwrap();
+    install_missing(cx);
+    cx.update(|app| {
+        app.global_mut::<Collection>().session.history = Some(HistoryScope::All);
+    });
+    let window = recording_window(cx, &recording);
+    let mut settings = gpui::VisualTestContext::from_window(window.into(), cx);
+    settings.run_until_parked();
+
+    click(&mut settings, "board-settings");
+    settings
+}
+
+#[cfg(feature = "process-history")]
+fn click(window: &mut gpui::VisualTestContext, control: &'static str) {
+    let bounds = window.debug_bounds(control).unwrap();
+    window.simulate_click(bounds.center(), gpui::Modifiers::none());
+    window.run_until_parked();
 }
 
 /// Has the app record with a collector that does not exist, which is starting until the first tick
