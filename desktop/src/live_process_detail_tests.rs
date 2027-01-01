@@ -46,11 +46,11 @@ fn traffic_that_all_left_or_all_stayed_is_said_once() {
 
 #[test]
 fn a_part_that_reads_as_much_as_the_whole_is_not_said_to_be_all() {
-    // Goal: nobody takes the few bytes that stayed for all of them.
+    // Goal: nobody takes the bytes that stayed for all of them.
     // Method: word a part and a whole that both round to one kilobyte, and two that round to the
     // same megabytes.
     let bytes = NetworkBytes {
-        loopback_rx: 18,
+        loopback_rx: 587,
         other_rx: 587,
         loopback_tx: 12_000_000,
         other_tx: 30_000,

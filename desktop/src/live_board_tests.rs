@@ -1,7 +1,7 @@
 use gpui::{Pixels, px, size};
 use recording_files::apps::KeyKind;
 
-use super::{Column, Grid, Key, Keyed, Module, Sort, frame, modules};
+use super::{Column, Grid, Key, Keyed, Module, Sort, binary_bytes, frame, modules};
 use crate::chart_axes::{TimeWindow, clock, interval_text};
 use crate::live_board_format::{Format, reads_little};
 use crate::live_graphs::shipped;
@@ -225,7 +225,10 @@ fn a_small_reading_never_reads_as_a_zero() {
     // Method: read the smallest readings of each kind of number.
     assert_eq!(Format::Percent.short(Some(0.004)), "<0.01%");
     assert_eq!(Format::Watts.short(Some(0.004)), "<0.01");
-    assert_eq!(Format::Rate.reading(Some(0.000_2)), "1 KB/s");
+    assert_eq!(Format::Rate.reading(Some(0.000_2)), "<1 KB/s");
+    assert_eq!(Format::Rate.reading(Some(0.000_6)), "1 KB/s");
+    assert_eq!(binary_bytes(500.0), "<1 KB");
+    assert_eq!(binary_bytes(600.0), "1 KB");
     assert_eq!(Format::Events.reading(Some(0.2)), "<1/s");
     assert_eq!(Column::Processor.reading(&app("a", Some(0.004))), "<0.01%");
 }

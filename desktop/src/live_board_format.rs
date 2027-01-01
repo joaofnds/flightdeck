@@ -327,7 +327,7 @@ pub(crate) fn grouped(count: u64) -> String {
     text
 }
 
-fn count(value: f32) -> String {
+pub(crate) fn count(value: f32) -> String {
     if value > 0.0 && value < 0.5 {
         return "<1".into();
     }
@@ -374,10 +374,12 @@ fn decimal(millions: f32, names: [&'static str; 3]) -> String {
     }
     let (unit, name) = decimal_unit_of(millions, names);
     let amount = millions / unit;
-    if unit < 1.0 {
-        return format!("{} {name}", whole(amount.max(1.0)));
-    }
-    format!("{} {name}", number(amount))
+    let amount = if unit < 1.0 {
+        count(amount)
+    } else {
+        number(amount)
+    };
+    format!("{amount} {name}")
 }
 
 /// How many megabytes make the unit that bytes of the size of `megabytes` are given in, and its

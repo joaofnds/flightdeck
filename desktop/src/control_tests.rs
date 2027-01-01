@@ -3100,13 +3100,13 @@ fn a_held_process_says_that_macos_left_some_of_its_traffic_out(cx: &mut TestAppC
     assert_eq!(
         network,
         json!({
-            "received": "1 KB, part of it within this Mac",
-            "sent": "1 KB, part of it within this Mac",
+            "received": "1 KB, <1 KB within this Mac",
+            "sent": "1 KB, <1 KB within this Mac",
             "partial": true,
             "bytes": {"loopback": [101, 202], "other": [303, 404], "unknown": [505, 606]},
         })
     );
-    let shown = "process-network:1 KB, part of it within this Mac:1 KB, part of it within this Mac";
+    let shown = "process-network:1 KB, <1 KB within this Mac:1 KB, <1 KB within this Mac";
     assert!(driver.context.debug_bounds(shown).is_some());
     assert!(
         driver
