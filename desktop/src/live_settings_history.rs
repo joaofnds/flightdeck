@@ -211,8 +211,10 @@ fn history_change(recording: &Path, source: Source, action: State) -> Result<Sta
                 return Err(Error::Denied);
             }
             let period = RetentionPeriod::read(&root)?;
-            let now = crate::live_launch::history_clock()?;
-            Store::enable_at(&parent, source, &now, period, expected)?;
+            history_retry(|| {
+                let now = crate::live_launch::history_clock()?;
+                Store::enable_at(&parent, source, &now, period, expected)
+            })?;
         }
         State::Deleting(grant) => history_delete(&parent, source, grant)?,
         _ => unreachable!(),
@@ -232,15 +234,28 @@ fn history_delete(
     source: Source,
     mut grant: Option<Grant>,
 ) -> Result<(), Error> {
-    // Withdraw once. Give the worker three ticks to release its archive.
-    // Cleanup retries cannot withdraw a later grant.
+    // Withdraw once. Cleanup retries cannot withdraw a later grant.
+    history_retry(|| {
+        let result = Store::disable_if_in(parent, source, grant);
+        if result == Err(Error::PendingDeletion) {
+            grant = None;
+        }
+        result
+    })
+}
+
+/// Tries a change again while the other choice's change or the recorder holds a lock it needs. The
+/// recorder can take three ticks to release its archive.
+fn history_retry(mut change: impl FnMut() -> Result<(), Error>) -> Result<(), Error> {
     for _ in 0..12 {
-        match Store::disable_if_in(parent, source, grant.take()) {
-            Err(Error::PendingDeletion) => std::thread::sleep(Duration::from_millis(250)),
+        match change() {
+            Err(Error::Busy | Error::PendingDeletion) => {
+                std::thread::sleep(Duration::from_millis(250));
+            }
             result => return result,
         }
     }
-    Store::disable_if_in(parent, source, None)
+    change()
 }
 
 /// What Settings says under a choice. Before the user turns it on that is what it saves, where that
@@ -307,6 +322,8 @@ fn history_row(source: Source, state: State, cx: &mut Context<LiveDashboard>) ->
 mod tests {
     use super::*;
     use std::os::unix::fs::DirBuilderExt;
+    use std::path::PathBuf;
+    use std::sync::Barrier;
 
     #[test]
     fn the_files_choice_says_what_it_keeps_and_what_else_macos_gives_before_it_is_on() {
@@ -343,6 +360,91 @@ mod tests {
             ),
             "{told}"
         );
+    }
+
+    /// A new recording of which both choices are off, and what names it.
+    fn recording(name: &str) -> (PathBuf, (u64, u64)) {
+        let path = scratch::directory().join(name).join("recording");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&path)
+            .unwrap();
+        let State::Off(id) = history_change(&path, Source::Files, State::Reading).unwrap() else {
+            panic!("new recording must start off");
+        };
+        (path, id)
+    }
+
+    /// What the two choices read once both changes, started at once, have ended.
+    fn changed_at_once(path: &Path, actions: [State; 2]) -> [Result<&'static str, Error>; 2] {
+        let start = Barrier::new(2);
+        let change = |source, action| {
+            start.wait();
+            history_change(path, source, action).map(State::word)
+        };
+        std::thread::scope(|scope| {
+            let files = scope.spawn(|| change(Source::Files, actions[0]));
+            let network = change(Source::Network, actions[1]);
+            [files.join().unwrap(), network]
+        })
+    }
+
+    #[test]
+    fn both_choices_turned_on_at_once_are_both_on() {
+        // Goal: a user who turns both on, one right after the other, has both on.
+        // Method: start the two changes at the same moment, in a new recording each time.
+        for round in 0..8 {
+            let (path, id) = recording(&format!("history-both-on-{round}"));
+
+            let changed = changed_at_once(&path, [State::Saving(id); 2]);
+
+            assert_eq!(changed, [Ok("on"), Ok("on")]);
+        }
+    }
+
+    #[test]
+    fn both_choices_turned_off_at_once_are_both_off() {
+        // Goal: a user who deletes both histories, one right after the other, has both deleted.
+        // Method: as above, from a recording with both choices on.
+        for round in 0..8 {
+            let (path, id) = recording(&format!("history-both-off-{round}"));
+            let confirmed = [Source::Files, Source::Network].map(|source| {
+                match history_change(&path, source, State::Saving(id)).unwrap() {
+                    State::On(grant) => State::Deleting(Some(grant)),
+                    _ => panic!("the choice did not turn on"),
+                }
+            });
+
+            let changed = changed_at_once(&path, confirmed);
+
+            assert_eq!(changed, [Ok("off"), Ok("off")]);
+        }
+    }
+
+    #[test]
+    fn a_choice_turned_on_while_the_recorder_checks_its_folder_is_on() {
+        // Goal: a user who turns on a choice they had before is not refused because the recorder
+        // looks at its folder at that moment.
+        // Method: hold the lock the recorder takes on that folder, and let go of it after the
+        // change has started.
+        let (path, id) = recording("history-folder-held");
+        let folder = path.with_file_name("trial-peers");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&folder)
+            .unwrap();
+        let held = std::fs::File::open(&folder).unwrap();
+        held.try_lock().unwrap();
+        let recorder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(held);
+        });
+
+        let changed = history_change(&path, Source::Network, State::Saving(id));
+
+        recorder.join().unwrap();
+        assert!(matches!(changed, Ok(State::On(_))));
     }
 
     #[test]
