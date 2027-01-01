@@ -183,22 +183,24 @@ On a [populated day with four visible App histories](https://github.com/joaofnds
 
 The [hourly reader](https://github.com/joaofnds/boards/issues/463#issuecomment-7805290561) keeps each App’s minute summary in 48 bytes and adds at most 48 bytes for counts and withheld time. Even if every reading carries losses, the retained row data stays below the former 108 bytes per summary and point index. On the M5 Pro, all 2,765,804 summaries matched. Median reader peak fell from 359.5 to 180.7 MiB and the first read from 304 to 238 ms. Cached reads including ranking and series preparation took 6.08 and 6.28 ms respectively.
 
-The desktop now stays within its limit at every range that shows averages, a held second and the return to Live included. A day shown by its busiest or highest seconds still passes it by 29 MiB. On 2026-12-31 a release build of `3af721c3` went through one tour in a single process on an M5 Pro, with the window shown at 1,320 × 900 points over a copy of a five-day recording that went on growing. It turned to each of the seven pages at each range. `footprint` gave the current footprint after each step and the kernel's lifetime peak so far.
+The desktop now stays within its limit through a tour of every page at every range, with no room left once it reaches five days. On 2027-01-01 a release build of `151f2594` went through the tour in a single process on an M5 Pro, with the window shown at 1,320 × 900 points over a copy of a five-day recording that went on growing. It turned to each of the seven pages at each range. `footprint` gave the current footprint after each step and the kernel's lifetime peak so far.
 
 | Step | Now | Lifetime peak |
 | --- | --- | --- |
-| Launch at 15 minutes | 152 MiB | 271 MiB |
-| 15 minutes, every page | 282 MiB | 386 MiB |
-| An hour, every page | 301 MiB | 386 MiB |
-| 4 hours, every page | 299 MiB | 386 MiB |
-| A day of averages, every page | 322 MiB | 386 MiB |
-| A day, a held second and back to Live | 322 MiB | 386 MiB |
-| A day of the busiest seconds, every page | 331 MiB | 445 MiB |
-| A day of the highest seconds, every page | 324 MiB | 445 MiB |
-| Five days of the highest seconds, every page | 312 MiB | 445 MiB |
-| 15 minutes again | 336 MiB | 445 MiB |
+| Launch at 15 minutes | 142 MiB | 278 MiB |
+| 15 minutes, every page | 272 MiB | 325 MiB |
+| An hour, every page | 270 MiB | 325 MiB |
+| 4 hours, every page | 289 MiB | 339 MiB |
+| A day of averages, every page | 321 MiB | 395 MiB |
+| A day, a held second and back to Live | 322 MiB | 395 MiB |
+| A day of the busiest seconds, every page | 341 MiB | 395 MiB |
+| A day of the highest seconds, every page | 317 MiB | 395 MiB |
+| Five days of the highest seconds, every page | 319 MiB | 416 MiB |
+| 15 minutes again | 333 MiB | 416 MiB |
 
-The same tour peaked at 1,010 MiB on `bf63d675` and at 515 MiB on `97788fed`. In a run of its own, `a9e40277` held 283 MiB at 15 minutes, 319 MiB after every page of a day and 301 MiB 40 seconds after it left that day, since a page keeps the files of a range it left for 30 seconds. Twelve seconds after its window closed it held 89 MiB. Keep the desktop check open.
+Two things outside the tour still pass the limit. Editing a page that shows a day by its highest seconds peaked at 459 MiB on `3ce78ad1`, since each page being edited reads graphs no saved summary answers and decodes the whole day for them. On `151f2594` a random walk that changed the range every few seconds, by the highest seconds of one to three days, peaked at 503 MiB. Decoding takes up to five threads at 16 to 20 MiB each, and fewer threads would lengthen those reads, which take seconds as it is.
+
+The same tour peaked at 1,010 MiB on `bf63d675`, at 515 MiB on `97788fed` and at 445 MiB on `3af721c3`. In a run of its own, `a9e40277` held 283 MiB at 15 minutes, 319 MiB after every page of a day and 301 MiB 40 seconds after it left that day, since a page keeps the files of a range it left for 30 seconds. Twelve seconds after its window closed it held 89 MiB. Keep the desktop check open.
 
 **What macOS takes for graphics.** Of the 280 MiB an open window held at 15 minutes, 122 were graphics memory and 46 the two buffers macOS shows the window from. The app cannot give the first back while it draws. On the same Mac a program that cleared a single 64 × 64 target once was charged 91 MiB for it, and one that cleared a target of 2,640 × 1,800 pixels 116 MiB, its texture of 19 MiB included. Five seconds later macOS had taken 86 MiB of that back. The multisampled target GPUI draws into is memoryless and is charged nothing.
 
