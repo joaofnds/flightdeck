@@ -6,7 +6,8 @@ use std::path::PathBuf;
 const ARGUMENTS_BYTES_MAX: usize = 1024 * 1024;
 
 /// The files the process `pid` records into in place of its user's own, which its `--files`
-/// names. None where it names none.
+/// names. None where it names none, and where the process has exited since macOS listed its app,
+/// as one that crashed has.
 pub(super) fn files(pid: i32) -> Result<Option<PathBuf>, String> {
     let mut bytes = vec![0_u8; ARGUMENTS_BYTES_MAX];
     let mut size = bytes.len();
@@ -25,6 +26,11 @@ pub(super) fn files(pid: i32) -> Result<Option<PathBuf>, String> {
     };
     if status != 0 {
         let error = std::io::Error::last_os_error();
+        // macOS answers this for a process that has exited, waited for or not. It answers it for
+        // another user's process too, whose app it never lists for this user.
+        if error.raw_os_error() == Some(libc::EINVAL) {
+            return Ok(None);
+        }
         return Err(format!(
             "macOS gives no arguments of process {pid}: {error}"
         ));

@@ -1,4 +1,4 @@
-use super::{arguments_of, files_of};
+use super::{arguments_of, files, files_of};
 
 /// What `kern.procargs2` gives of a process: the count of its arguments, the path it was executed
 /// by, zeros up to the next word, each argument, and its environment after them.
@@ -53,4 +53,16 @@ fn the_files_a_process_records_into_follow_its_files_flag() {
 
     assert_eq!(files_of(&named), Some("/scratch/a b".into()));
     assert_eq!(files_of(&own), None);
+}
+
+#[test]
+fn a_process_that_exited_records_into_no_files() {
+    // Goal: an app that exits between macOS listing it and the report reading it, as one that
+    // crashed does, is an app with no recording, and never a failed report.
+    // Method: read the files of a process that has exited and been waited for.
+    let mut exited = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+    assert!(exited.wait().unwrap().success());
+    let pid = i32::try_from(exited.id()).unwrap();
+
+    assert_eq!(files(pid), Ok(None));
 }
