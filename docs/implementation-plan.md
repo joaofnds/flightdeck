@@ -183,24 +183,27 @@ On a [populated day with four visible App histories](https://github.com/joaofnds
 
 The [hourly reader](https://github.com/joaofnds/boards/issues/463#issuecomment-7805290561) keeps each App’s minute summary in 48 bytes and adds at most 48 bytes for counts and withheld time. Even if every reading carries losses, the retained row data stays below the former 108 bytes per summary and point index. On the M5 Pro, all 2,765,804 summaries matched. Median reader peak fell from 359.5 to 180.7 MiB and the first read from 304 to 238 ms. Cached reads including ranking and series preparation took 6.08 and 6.28 ms respectively.
 
-The desktop now stays within its limit through a tour of every page at every range, with no room left once it reaches five days. On 2027-01-01 a release build of `151f2594` went through the tour in a single process on an M5 Pro, with the window shown at 1,320 × 900 points over a copy of a five-day recording that went on growing. It turned to each of the seven pages at each range. `footprint` gave the current footprint after each step and the kernel's lifetime peak so far.
+The desktop stays within its limit through a tour of every page at every range. On 2027-01-01 a release build of `8294dff2` went through the tour three times, each in a process of its own, on an M5 Pro, with the window shown at 1,320 × 900 points over a copy of a six-day recording that went on growing. It turned to each of the seven pages at each range. `footprint` gave the current footprint after each step and the kernel's lifetime peak so far. The table has the highest of the three.
 
 | Step | Now | Lifetime peak |
 | --- | --- | --- |
-| Launch at 15 minutes | 142 MiB | 278 MiB |
-| 15 minutes, every page | 272 MiB | 325 MiB |
-| An hour, every page | 270 MiB | 325 MiB |
-| 4 hours, every page | 289 MiB | 339 MiB |
-| A day of averages, every page | 321 MiB | 395 MiB |
-| A day, a held second and back to Live | 322 MiB | 395 MiB |
-| A day of the busiest seconds, every page | 341 MiB | 395 MiB |
-| A day of the highest seconds, every page | 317 MiB | 395 MiB |
-| Five days of the highest seconds, every page | 319 MiB | 416 MiB |
-| 15 minutes again | 333 MiB | 416 MiB |
+| Launch at 15 minutes | 228 MiB | 260 MiB |
+| 15 minutes, every page | 243 MiB | 280 MiB |
+| An hour, every page | 249 MiB | 323 MiB |
+| 4 hours, every page | 278 MiB | 323 MiB |
+| A day of averages, every page | 294 MiB | 386 MiB |
+| A day, a held second and back to Live | 290 MiB | 386 MiB |
+| A day of the busiest seconds, every page | 270 MiB | 386 MiB |
+| A day of the highest seconds, every page | 269 MiB | 386 MiB |
+| Five days of the highest seconds, every page | 308 MiB | 409 MiB |
+| 15 minutes again | 294 MiB | 409 MiB |
+| 40 seconds later | 244 MiB | 409 MiB |
 
-Two things outside the tour still pass the limit. Editing a page that shows a day by its highest seconds reads graphs no saved summary answers, so it decodes the whole day for them. On 2027-01-01 it peaked at 414 MiB over the app's own recording, and at 454 MiB over one opened from the files another Flightdeck was still writing, which the app reads again every second. On `151f2594` a random walk that changed the range every few seconds, by the highest seconds of one to three days, peaked at 503 MiB. The threads that decode a day's rows share 80 MiB, and a smaller share would lengthen those reads, which take a second or two as it is.
+Measure over a copy whose hour files were built again from its own minute files. A copied file gets a new inode, so the hour files of a plain copy no longer name their minutes ([Verifying the inputs of a summary](recording-format.md#verifying-the-inputs-of-a-summary)), and the app decodes every minute of the last day in their place. Over a plain copy a day by its highest seconds took 1.2 s, where it takes 0.1 s over the recording itself.
 
-The same tour peaked at 1,010 MiB on `bf63d675`, at 515 MiB on `97788fed` and at 445 MiB on `3af721c3`. In a run of its own, `a9e40277` held 283 MiB at 15 minutes, 319 MiB after every page of a day and 301 MiB 40 seconds after it left that day, since a page keeps the files of a range it left for 30 seconds. Twelve seconds after its window closed it held 89 MiB. Keep the desktop check open.
+Two things outside the tour still pass the limit. Editing a page that shows a day by its highest seconds reads graphs no saved summary answers, so it decodes the whole day for them, and peaked at 418 and 423 MiB. Three random walks of 30 seconds that changed the range or the page about every second, by the highest seconds of 15 minutes to five days, peaked at 409, 415 and 440 MiB. The threads that decode a day's rows share 48 MiB. Over that day a share of 32 MiB took 295 ms in place of 180 and lowered no peak of the tour.
+
+The same tour peaked at 1,010 MiB on `bf63d675`, at 515 MiB on `97788fed` and at 445 MiB on `3af721c3`, each over a plain copy. Over the copy above it peaked at 462 MiB while a page still kept every range it had left in the last 30 seconds. Twelve seconds after its window closed, `a9e40277` held 89 MiB. Keep the desktop check open.
 
 **What macOS takes for graphics.** Of the 280 MiB an open window held at 15 minutes, 122 were graphics memory and 46 the two buffers macOS shows the window from. The app cannot give the first back while it draws. On the same Mac a program that cleared a single 64 × 64 target once was charged 91 MiB for it, and one that cleared a target of 2,640 × 1,800 pixels 116 MiB, its texture of 19 MiB included. Five seconds later macOS had taken 86 MiB of that back. The multisampled target GPUI draws into is memoryless and is charged nothing.
 
