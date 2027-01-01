@@ -60,9 +60,12 @@ fn hovering_a_line_chart_draws_no_chart_again(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_later_reading_draws_the_charts_again(cx: &mut TestAppContext) {
     // Goal: a held plot never shows older readings than the page holds. Method: draw Heat and
-    // power over three seconds, append the next three as a restarted collector writes
-    // them, let the clock pass them, and count the plots' renders.
+    // power over a minute, which has a point for each second, with readings of three, append the
+    // next three as a restarted collector writes them, let the clock pass them, and count the
+    // plots' renders.
     let mut harness = InputHarness::setup(cx);
+    let minute = crate::time_range::Range::minutes(1);
+    harness.driver.show_range(minute);
     let drawn = harness.driver.draws();
 
     harness.driver.collect_three_later_seconds();

@@ -129,7 +129,7 @@ impl Edge {
         json!({
             "right": self.right(now),
             "span": self.window.span,
-            "glides": self.pace.is_some(),
+            "glides": moves.is_some(),
             "trail_seconds": moves.map(|course| course.asked().trail_seconds),
             "end": moves.map(|course| course.asked().end),
             "first": moves.map(|course| course.asked().first),

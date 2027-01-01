@@ -170,9 +170,11 @@ pub(crate) enum Motion {
 #[derive(Clone, Debug)]
 struct Edge {
     window: TimeWindow,
+    /// The seconds each point of its charts stands for.
+    point: u64,
     course: Edging,
-    /// How often it steps while it glides.
-    pace: Option<Pace>,
+    /// How far its charts move at once.
+    pace: Pace,
     way: Rc<Way>,
     /// The second the user had picked while it stands.
     picked: Option<u64>,
@@ -230,9 +232,14 @@ impl Edge {
         (self.right(now) - last.right(now)).abs() <= step + SAME_SECONDS_MAX
     }
 
-    /// How far it moves at once while it glides, none while it stands.
+    /// How far it moves at once, none while it stands.
     fn step_seconds(&self) -> f64 {
-        self.pace.map_or(0.0, Pace::step_seconds)
+        match self.course {
+            Edging::Moves(_) => self.pace.step_seconds(),
+            Edging::Stands(_) => 0.0,
+            // A read brings one second, and a pixel can stand for more.
+            Edging::Steps(_) => self.pace.step_seconds().max(1.0),
+        }
     }
 
     fn of(last: Option<&Self>, begin: &Begin, window: TimeWindow, point: u64) -> Option<Self> {
@@ -268,8 +275,9 @@ impl Edge {
         if let Some((right, course)) = stands {
             return Some(Self {
                 window,
+                point,
                 course,
-                pace: None,
+                pace,
                 way: Rc::new(Way::still(right, begin.now)),
                 picked: begin.picked,
                 began: 0,
@@ -290,8 +298,9 @@ impl Edge {
         };
         Some(Self {
             window,
+            point,
             course: Edging::Moves(course),
-            pace: Some(pace),
+            pace,
             way,
             picked: None,
             began: 0,
@@ -299,7 +308,7 @@ impl Edge {
     }
 
     fn goes(&self, (course, pace): (Course, Pace)) -> bool {
-        self.course == Edging::Moves(course) && self.pace == Some(pace)
+        self.course == Edging::Moves(course) && self.pace == pace
     }
 
     /// Where the edge stands while nothing moves it: where it was when it stopped, so a pause or a
@@ -352,18 +361,24 @@ impl Edge {
     }
 
     /// What a chart shows from now until it waits for its next reading. One that stands shows the
-    /// readings it has up to its edge.
+    /// readings it has up to its edge, and one that steps shows its points up to there, which its
+    /// next steps only move on until another is whole.
     fn view(&self) -> View {
         let reach = self.way.reach();
-        let read = match self.course {
-            Edging::Moves(course) => course.asked().end,
-            Edging::Stands(right) | Edging::Steps(right) => right.ceil(),
+        let (read, end) = match self.course {
+            Edging::Moves(course) => (course.asked().end, reach.end),
+            Edging::Stands(right) => (right.ceil(), reach.end),
+            Edging::Steps(right) => {
+                let point = seconds_f64(self.point);
+                let read = (right / point).floor() * point;
+                (read, read + point)
+            }
         };
         let Some(read) = read.to_u64() else {
             unreachable!("a chart's seconds fit the clock");
         };
         View {
-            seconds: reach.start - seconds_f64(self.window.span)..reach.end,
+            seconds: reach.start - seconds_f64(self.window.span)..end,
             read,
         }
     }

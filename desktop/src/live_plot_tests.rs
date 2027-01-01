@@ -86,7 +86,7 @@ fn a_chart_takes_every_step_as_far_as_the_one_before() {
             widths: BTreeMap::from([("wide".to_owned(), px(widest))]),
             ..begin(Motion::Glides, (Instant::now(), WALL), 60)
         };
-        let pace = edge(None, &begun).pace.unwrap();
+        let pace = edge(None, &begun).pace;
         let measure = Measure::of(px(width), 2.0, 60);
 
         let first = (seconds_f64(WALL) / pace.step_seconds()).round();
@@ -124,6 +124,76 @@ fn only_an_edge_that_jumps_begins_again() {
     assert_eq!([glides_on, pauses, goes_on], [glides; 3]);
     assert_ne!(jumps, glides);
     assert_eq!(stands, jumps);
+}
+
+#[test]
+fn charts_without_motion_begin_again_only_where_they_jump() {
+    // Goal: a user who asks for no motion has the layers show each next second, as they show the
+    // steps of a chart that glides, and the window does not draw every chart again for it.
+    // Method: step the charts of a minute by a second, and those of four hours by a pixel, which
+    // stands for twelve, then bring each the second a minute later.
+    for (span, step) in [(60, 1), (4 * 60 * 60, 12)] {
+        let now = Instant::now();
+        let mut plots = Plots::new();
+        let mut began = |newest: u64| {
+            plots.begin_frame(&begin(Motion::Steps, (now, newest), span));
+            plots.edge("wide").unwrap().began
+        };
+
+        let stands = began(WALL);
+        let steps = began(WALL + step);
+        let jumps = began(WALL + step + 60);
+
+        assert_eq!(steps, stands, "{span}");
+        assert_ne!(jumps, stands, "{span}");
+    }
+}
+
+#[test]
+fn a_chart_without_motion_is_drawn_once_a_point() {
+    // Goal: a user who asks for no motion pays for no drawing that looks as the last one did a
+    // second further right. Method: step a quarter of an hour, whose points stand for several
+    // seconds, through a minute, and count the drawings.
+    let point = charts::plot_span_seconds(QUARTER, WIDE, 1);
+    let mut plots = Plots::new();
+
+    for newest in WALL..WALL + 60 {
+        steps_to(&mut plots, newest);
+    }
+
+    assert!(point > 1);
+    assert_eq!(plots.versions(), 60 / point);
+}
+
+#[test]
+fn a_chart_without_motion_fills_its_plot_between_two_points() {
+    // Goal: the times and the lines behind a chart reach its right edge while it moves on from
+    // its last point to the next. Method: step a quarter of an hour through a minute, and look
+    // whether the picture covers the seconds in view at each step.
+    let mut plots = Plots::new();
+
+    for newest in WALL..WALL + 60 {
+        steps_to(&mut plots, newest);
+
+        let charts = plots.charts.borrow();
+        let strip = charts["cpu"].plotted.as_ref().unwrap().content.strip;
+        let seen = seconds_f64(newest - QUARTER)..seconds_f64(newest);
+        assert!(strip.covers(&seen), "{strip:?} {seen:?}");
+    }
+}
+
+/// A quarter of an hour, in seconds.
+const QUARTER: u64 = 15 * 60;
+
+/// Has `plots` step to `newest` and draw a chart of the quarter of an hour before it, with the
+/// readings of a minute more, as a page holds them.
+fn steps_to(plots: &mut Plots, newest: u64) {
+    plots.begin_frame(&begin(Motion::Steps, (Instant::now(), newest), QUARTER));
+    plots.plot(&Shown {
+        panel: Rc::new(panel_even(newest - QUARTER - 60, QUARTER + 60)),
+        look: Look::Page,
+        size: size(WIDE, px(100.0)),
+    });
 }
 
 /// Charts of a minute which `last` left where it did and which stand while `picked` is held.
@@ -581,6 +651,19 @@ fn panel_reading(readings: &[Option<f32>; 60]) -> Panel {
         first: WALL - 60,
         span: 60,
     });
+    panel
+}
+
+/// A chart whose line reads the same at each of the `span` seconds from `first` on.
+fn panel_even(first: u64, span: u64) -> Panel {
+    let positions = (0..span).map(|second| (seconds_f64(second) + 0.5) / seconds_f64(span));
+    let positions: Vec<f64> = positions.collect();
+    let mut panel = panel_of(&serde_json::json!({
+        "id": "cpu", "title": "CPU", "unit": "%",
+        "lines": [{"name": "Busy", "color": "#4080c0", "values": vec![50.0; positions.len()]}],
+        "positions": positions,
+    }));
+    panel.window = Some(TimeWindow { first, span });
     panel
 }
 
