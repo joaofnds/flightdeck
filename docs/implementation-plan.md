@@ -163,6 +163,22 @@ Require less than 300 ms of CPU time in every rolling 300 awake seconds. Report 
 
 Measure at least five consecutive awake minutes per condition. Never combine separate waits. Bound the uncertainty at both edges of each window. A lower bound of 300 ms or more fails the check. A pass requires the upper bound to stay below 300 ms throughout. Leave shorter or inconclusive observations open.
 
+#### Visible desktop CPU
+
+The desktop must use below 3% of one core while its window shows Overview, which has since become two pages, Simple, which the app opens with, and Everything. The limit holds at one update a second. Count time rather than cycles, leave the recorder out, and report each page and range apart, since the charts glide and a shorter range moves them further each second.
+
+**The range the app opens with is within the limit, and one minute is past it.** On 2027-01-01 an M5 Pro on AC power showed a copy of a six-day recording in a window of 1,320 × 900 points at 2× scale, while a recorder went on adding this Mac's own processes. `proc_pid_rusage` gave the CPU time of a release build of `8294dff2`, averaged over each stretch.
+
+| Page | 1 minute | 15 minutes |
+| --- | ---: | ---: |
+| Simple | 2.4–4.5% | 1.7% |
+| Everything | 3.3% | 1.9% |
+| Apps | 3.5% | 2.0% |
+
+The spread over one minute comes from the clock the cores ran at, since the cycles of every run come to 2.2–3.1% of a core at full speed. Over 1,000 generated processes, `just r7 motion` put one minute of Everything at 4.7–6.4%. Two updates a second cost 4.2–5.9% over one minute and four cost 9.0–11.5%. The limit leaves those out, since the user asks for them.
+
+About a third of the cost of one minute is ranking every App again over each second, and a quarter is painting the glide. Carrying the ranking from one second to the next would save part of that third at the price of a second copy of every App's readings, so it waits until someone finds one minute too costly to leave open.
+
 #### Combined memory
 
 Flightdeck's peak combined physical footprint must stay at or below 512 MiB (536,870,912 bytes) from startup through shutdown, including capacity tests and repair. At each instant, sum the current footprints of the desktop, recorder, builders and every other running Flightdeck helper. Count each process once. The individual limits still apply.
@@ -485,6 +501,8 @@ Each job had nine measured changes and one missing baseline. Ordinary history re
 **Process events.** At tick 265 the tracker ran out of room. A replay of 16,723 attempts in one tick reproduced the 169 dropped starts and 170 dropped exits. The same attempts across two drains lost none. All admitted events survived sealing. The original counts cannot tell us how many distinct jobs ran or why the attempts accumulated.
 
 The [tracker, writer, reader and recovery](recording-format.md#bounds-and-what-the-writer-does-at-each) share one limit of 20,736 events per tick. The [admission test](../collector/src/tracker/tests/admission_tests.rs) replays the counts of seven ticks that overflowed at 16,384, the largest with 20,459 events. The [capacity test](../recording_files/src/lifecycle/tests/capacity.rs) checks that a full tick and its successor survive a restart.
+
+**Interactions are within 100 ms.** On `587f6273`, `just r7 ranked` timed 20 trials of each switch, hold, scroll and hover of Everything and Apps at 15 and 60 minutes, over an hour of 1,000 generated processes, on Mac17,8 with macOS 27.3 on AC power. None missed. The slowest p95 was 83.4 ms, a hold of Everything at 15 minutes, and the slowest single trial 92.9 ms, a switch to Apps. The desktop peaked at 381 MiB and every process together at 388 MiB, sampled every 50 ms. Before that commit a scroll of Everything over an hour had a p95 of 101.5 ms, since taking the large graph out of view read the hour again. The timings end at the CPU frame, so presentation is still open.
 
 **Outstanding R7 evidence.** On a suitable test Mac, use one pinned candidate for [B1–B8](architecture-audit.md#blocking-the-default-switch) and the full [measurement contract](#measurement-contract). Include the isolated agent on AC and battery, sleep and wake, the controlled build hour and actual presentation on ranked Overview and Apps. Check [discovery](process-discovery.md#c2-a-build-with-known-descendants) against independently counted starts. If the event list fills, distinguish repeat observations and long intervals between drains from distinct jobs before reconsidering capacity.
 
