@@ -1,5 +1,5 @@
-use std::os::unix::fs::DirBuilderExt;
-use std::path::PathBuf;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 use gpui::{App, WindowOptions, px, size};
 
@@ -377,6 +377,10 @@ fn prepare(
             .recursive(true)
             .mode(preferences::DIRECTORY_MODE)
             .create(&support)?;
+        // Only the private histories refuse an open folder, so a failure stops no recording.
+        if let Err(error) = prepare_folder(&support) {
+            eprintln!("Flightdeck could not close its folder to other users: {error}");
+        }
         (
             support.join("recording"),
             Some(support.join(preferences::FILE_NAME)),
@@ -422,6 +426,16 @@ fn prepare(
     Ok((installed, files))
 }
 
+/// Closes `folder` to everyone but its user. A first start registers the launch agent before it
+/// prepares, which makes the folder at the mode the umask leaves.
+fn prepare_folder(folder: &Path) -> std::io::Result<()> {
+    let folder = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(folder)?;
+    folder.set_permissions(std::fs::Permissions::from_mode(preferences::DIRECTORY_MODE))
+}
+
 #[cfg(feature = "process-history")]
 pub(crate) fn history_clock() -> std::io::Result<recording_files::retention::ClockReading> {
     collector::recording::retention_reading(collector::clock::Timebase::read()?)
@@ -441,7 +455,7 @@ fn history_requested(options: &Options) -> bool {
 /// controlled children for the Settings check.
 #[cfg(feature = "automation")]
 pub(crate) fn install_history_trial(
-    recording: &std::path::Path,
+    recording: &Path,
     parent: u64,
     cpu: Option<(collector::benchmark::Workload, u64)>,
     cx: &mut App,

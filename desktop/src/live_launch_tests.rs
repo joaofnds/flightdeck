@@ -1,3 +1,5 @@
+use std::os::unix::fs::PermissionsExt;
+
 use super::{prepare, start};
 use crate::performance::Options;
 use crate::time_range::Range;
@@ -18,6 +20,22 @@ fn a_first_launch_can_open_the_recording_before_preferences_are_saved() {
     let (_, files) = prepare(&options_of(&[]), Some(home.as_os_str())).unwrap();
 
     recording_files::lifecycle::Recording::open(&files).unwrap();
+}
+
+#[test]
+fn a_launch_closes_the_users_folder_to_everyone_else() {
+    // Goal: the private histories take the folder whoever made it, since registering the launch
+    // agent makes it first, at the mode the umask leaves.
+    // Method: make the folder open to others and prepare a launch over it.
+    let home = scratch::directory().join("open-folder");
+    let support = home.join("Library/Application Support/Flightdeck");
+    std::fs::create_dir_all(&support).unwrap();
+    std::fs::set_permissions(&support, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    prepare(&options_of(&[]), Some(home.as_os_str())).unwrap();
+
+    let folder = std::fs::File::open(&support).unwrap();
+    assert!(recording_files::lifecycle::owned_private(&folder).unwrap());
 }
 
 #[test]
