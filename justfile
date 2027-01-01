@@ -6,6 +6,11 @@
 # the tests its runner lacks the hardware for: just test_arguments='--skip ::this_mac::' test
 test_arguments := ""
 
+# The features of the desktop app a release ships. It answers no control socket, and its Settings
+# offer the histories of open files and of sockets. The bundle and the checks of the app all name
+# them here, so what is checked is what ships.
+app_features := "--no-default-features --features process-history"
+
 # List the recipes.
 default:
     @just --list
@@ -32,7 +37,7 @@ bundle identity="build": sweep
     [ "{{ identity }}" = release ] || [ "{{ identity }}" = build ] || \
         { echo "identity is release or build, not {{ identity }}" >&2; exit 1; }
     cargo build --locked --release -p collector --bin collector --bin recording_build
-    cargo build --locked --release --manifest-path desktop/Cargo.toml --no-default-features \
+    cargo build --locked --release --manifest-path desktop/Cargo.toml {{ app_features }} \
         --bin flightdeck
     target/release/flightdeck --bundle {{ if identity == "release" { "--release" } else { "" } }}
     target/Flightdeck.app/Contents/MacOS/flightdeck --bundle --check {{ if identity == "release" { "--release" } else { "" } }}
@@ -133,9 +138,11 @@ desktop-lint: desktop-fmt desktop-clippy
 fmt:
     cargo fmt --all --check
 
+# The tests and examples give recording_files its fixtures, so lint what ships without them as well.
 # Lint the root workspace.
 clippy: sweep
     cargo clippy --locked --workspace --all-targets -- --deny warnings
+    cargo clippy --locked -p collector --bin collector --bin recording_build -- --deny warnings
     cargo clippy --locked -p recording_files --all-targets --features capacity -- --deny warnings
 
 # Test the root workspace. The files mode's tests start the collector, which refuses to start
@@ -167,18 +174,18 @@ desktop-fmt:
     cargo fmt --manifest-path desktop/Cargo.toml --check
 
 # The control socket builds only with the automation feature, which every build has but the
-# bundle's, so lint without it as well. Code under cfg(debug_assertions) differs between debug
-# and release, and the shipped app and the opt-in release test cells build in release, so lint
-# each feature set in both profiles.
+# bundle's, so lint the bundle's features as well. Code under cfg(debug_assertions) differs
+# between debug and release, and the shipped app and the opt-in release test cells build in
+# release, so lint each feature set in both profiles.
 # Lint the desktop workspace.
 desktop-clippy: sweep
     cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets -- --deny warnings
     cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets \
-        --no-default-features -- --deny warnings
+        {{ app_features }} -- --deny warnings
     cargo clippy --locked --release --manifest-path desktop/Cargo.toml --all-targets \
         -- --deny warnings
     cargo clippy --locked --release --manifest-path desktop/Cargo.toml --all-targets \
-        --no-default-features -- --deny warnings
+        {{ app_features }} -- --deny warnings
 
 # Build a test build of the app, which takes commands, with flightctl, which sends them, and the
 # helpers the app starts beside it.
@@ -197,27 +204,11 @@ descriptor-cpu: sweep
     cargo build --locked --release --manifest-path desktop/Cargo.toml --bin flightdeck --bin flightctl
     "${CARGO_TARGET_DIR:-target}/release/flightctl" --descriptor-trial cpu --command page
 
-# Build the app and both helpers without automation, trial controls or fixture storage.
-process-history-check: sweep
-    cargo build --locked -p collector --example history_worker
-    cargo clippy --locked -p collector --features process-history --bin collector --bin recording_build -- --deny warnings
-    cargo test --locked -p collector --features process-history --lib -- \
-        descriptors::stream::tests descriptors::trial::queue::tests::sleep
-    cargo test --locked -p collector --features process-history --bin collector -- descriptor_trials process_history
-    cargo test --locked -p collector --features process-history --bin recording_build -- saves:: descriptors::
-    cargo build --locked -p collector --features process-history --bin collector --bin recording_build
-    cargo clippy --locked --manifest-path desktop/Cargo.toml --no-default-features \
-        --features process-history --bin flightdeck -- --deny warnings
-    cargo build --locked --manifest-path desktop/Cargo.toml --no-default-features \
-        --features process-history --bin flightdeck
-    cargo test --locked --manifest-path desktop/Cargo.toml --no-default-features \
-        --features process-history --bin flightdeck -- process_history_
-
 # It leaves the probe's helpers in target/debug, which desktop-test replaces with the ordinary
 # ones, so check runs it first. CI runs it in a job of its own, since it takes several minutes, half
 # of them waiting for the seconds it records.
 # Inspect the probe-only recording during capture and after both processes exit.
-descriptor-check: process-history-check
+descriptor-check: sweep
     cargo clippy --locked -p collector --all-targets --features incident-probe -- --deny warnings
     cargo test --locked -p collector --features incident-probe --bin collector -- descriptor_trials process_history
     cargo test --locked -p collector --features incident-probe --lib descriptors::tests::selection
@@ -230,14 +221,16 @@ descriptor-check: process-history-check
 
 # Test the desktop workspace, then check its text backend. The tests of the recording process
 # start the root workspace's files-mode collector, with recording_build beside it, from the
-# profile they were built in, so the recipe builds those first. The tests without the automation
-# feature go first, since each run of the tests builds target/debug/flightdeck anew, and the
-# build the recipe leaves there is then the one that takes commands. The second run is set in
-# India's time zone, which is not CI's, so a test that expects the time of the Mac it was written
-# on fails here and not first on another Mac.
+# profile they were built in, so the recipe builds those first. The failing history worker one of
+# them starts is built apart, since an example gives the programs built with it its fixtures, which
+# no release has. The tests of the bundle's features go first, since each run of the tests
+# builds target/debug/flightdeck anew, and the build the recipe leaves there is then the one that
+# takes commands. The second run is set in India's time zone, which is not CI's, so a test that
+# expects the time of the Mac it was written on fails here and not first on another Mac.
 desktop-test: sweep
+    cargo build --locked -p collector --example history_worker
     cargo build --locked -p collector --bin collector --bin recording_build --bin recording_play
-    cargo test --locked --manifest-path desktop/Cargo.toml --no-default-features \
+    cargo test --locked --manifest-path desktop/Cargo.toml {{ app_features }} \
         --bin flightdeck --test control_recording
     TZ=Asia/Kolkata cargo test --locked --manifest-path desktop/Cargo.toml
     cargo run --locked --manifest-path desktop/Cargo.toml --bin text_backend_check -- --check

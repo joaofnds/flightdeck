@@ -21,9 +21,12 @@ flowchart LR
     Collector -->|seals each minute| Minutes[minute files]
     Collector -->|starts one per build| Builder[recording_build]
     Builder --> Periods[hour and day files]
+    Collector -->|each second's processes| Worker[history worker: recording_build]
+    Worker -->|once a minute, where the user turned one on| Private[histories of open files and sockets]
     Open --> Reader[the page's reads of the files]
     Minutes --> Reader
     Periods --> Reader
+    Private --> Reader
     Reader --> UI[GPUI pages and Metal rendering]
 ```
 
@@ -34,6 +37,12 @@ however the app ends. A default launch records into
 `~/Library/Application Support/Flightdeck/recording`, and a launch given `--files PATH` records
 into the files it names, outside the user's Flightdeck folder
 ([`live_launch.rs`](../desktop/src/live_launch.rs)).
+
+A default launch adds `--process-history all`, so the recording process also keeps one
+`recording_build` running as the history worker. Settings offers a history of open files and one
+of sockets, both off until the user turns one on. The worker then reads what each process has open
+and saves it once a minute beside the recording, apart from its files
+([What can I find out about last night's transfer?](sensitive-detail.md#c4-controlled-descriptor-history)).
 
 The process reads the Mac once a second without root. Its acquisition thread appends each
 second to the open file, and its seal thread, once a minute, turns the open files into minute

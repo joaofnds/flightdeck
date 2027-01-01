@@ -52,10 +52,16 @@ pub fn create() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// The release identity, which only a release build that takes no commands carries, so no test
-/// build is ever taken for the app users install, and that app answers no control socket.
+/// build is ever taken for the app users install, and that app answers no control socket. That
+/// app's Settings offer the private histories, which a build without them would leave out unsaid.
 fn create_release() -> Result<Identity, &'static str> {
     if cfg!(feature = "automation") {
         return Err("A build that takes commands packages no bundle under the release identity");
+    }
+    if cfg!(not(feature = "process-history")) {
+        return Err(
+            "A build without process-history packages no bundle under the release identity",
+        );
     }
     if cfg!(debug_assertions) {
         return Err("A test build packages no bundle under the release identity");

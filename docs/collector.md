@@ -44,11 +44,14 @@ flowchart TB
   seal --> minutes[("Minute files")]
   seal -->|starts one per build| builder["recording_build"]
   builder --> periods[("Hour and day files")]
+  append -->|the processes read, where the app asks| worker["History worker<br/>recording_build"]
+  worker -->|where the user turned one on| private[("Histories of open files and sockets")]
   app["Desktop app"] -->|starts, stops at quit| collector
   collector -->|state changes, tick progress and cleanup results| app
   open --> app
   minutes --> app
   periods --> app
+  private --> app
 ```
 
 The app starts the collector as `collector --files PATH --until-input-ends` and reads what it

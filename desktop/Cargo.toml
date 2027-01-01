@@ -121,7 +121,7 @@ features = ["font-kit", "runtime_shaders"]
 # every build takes them but the bundle's, which the justfile builds without default features.
 [features]
 default = ["automation"]
-# Opt in separately from the control socket. The release recipe leaves both off.
+# Settings offers the histories of open files and of sockets. The bundle takes it by name.
 process-history = ["recording_files/process-history"]
 automation = [
     "process-history",

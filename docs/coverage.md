@@ -356,8 +356,9 @@ Product must decide whether remote, service, usage and non-machine readings
 belong in Flightdeck. A row grants no permission to collect sensitive data.
 
 The [C4 trial](sensitive-detail.md#c4-controlled-descriptor-history) recovered
-files and sockets for controlled children after exit. The ordinary recording
-still lacks those process readings, so their inventory rows remain missing.
+files and sockets for controlled children after exit. Settings in the installed app
+offers both histories, off until the user turns one on. Until they are
+[checked there](sensitive-detail.md#still-to-check), their inventory rows remain missing.
 
 The [process card](recording-research.md#c5-process-network-bytes) shows numeric
 traffic for reported sockets at a held second. Counts can miss HTTP/2 and

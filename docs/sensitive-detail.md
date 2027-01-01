@@ -2,8 +2,9 @@
 
 **C6 policy approved 16 December 2026.** Keep open-file paths and network endpoints
 off by default. Offer two independent choices for ongoing local recording.
-Both remain disabled for users. The [C8 trials](#c8-controlled-privacy-checks)
-cover controlled inputs. User recording still needs the rollout checks below.
+The installed app offers both in Settings. The [C8 trials](#c8-controlled-privacy-checks)
+cover controlled inputs. The [checks through the installed recorder](#still-to-check)
+are open.
 
 At 08:00 you want to understand a 02:00 network spike. The ordinary recording
 puts device writes, interface traffic and process activity on the same timeline.
@@ -113,9 +114,10 @@ change as evidence that an earlier file or connection remained open.
 
 These are ceilings inside the [overall budget](implementation-plan.md#measurement-contract),
 with no guaranteed headroom. The [estimate for 1,000 processes](implementation-plan.md#r7-private-preflight)
-of 1,582,078,790 bytes per day already exceeds the 1.5 GB target. Before enabling
-either source, measure allocated bytes, physical writes, CPU and omissions alone
-and together. Reduce coverage explicitly or revisit the limits if they do not fit.
+of 1,582,078,790 bytes per day already exceeds the 1.5 GB target. Measure
+allocated bytes, physical writes, CPU and omissions alone and together
+[in the installed recorder](#still-to-check). Reduce coverage explicitly or revisit
+the limits if they do not fit.
 
 **Twelve hours fit in every load simulated.** On 1 January 2027 a simulated half day went through the
 [minute archive](#c4-controlled-descriptor-history), one tick a second. Its file lists were made up
@@ -172,12 +174,11 @@ overhead. It gives no guarantee of six hours of coverage on a real Mac.
 The [collector trial](../collector/src/descriptors.rs) answers “What was open
 when this process was sampled?” after the process has exited. A test build can
 save a controlled child's observations in two private archives, reopen them
-and read the child's held process card. The ordinary collector and the
-installed app still leave both choices off.
+and read the child's held process card.
 
-`just process-history-check` builds the same Settings controls, recorder
-and process card without the automation socket or probe commands. In this
-build only the app's own live recording offers the two choices. The recorder
+The app a release ships has the same Settings controls, recorder and process
+card, without the automation socket or probe commands. In it only the app's own
+live recording offers the two choices. The recorder
 hands confirmed samples to a helper that checks the recording directory
 and resumes only existing grants. If the helper fails to start or its socket
 breaks, the sender can start the helper at most three times in any thirty
@@ -195,6 +196,12 @@ owner-only file bound to that source, user and recording directory. Reopening
 also requires the archive's access record to agree, the same boot and a
 clock that has not gone backwards. Stopping preserves authorized history
 without restarting capture.
+
+**Restarting the Mac turns both choices off** and deletes what they saved, and
+Settings says so before the user turns one on. A grant names the boot it was
+given in and the folder's device number, which macOS can change at a boot. So
+the recorder cannot yet tell the same recording after a restart, as
+[consent](#consent-and-access) asks.
 
 Withdrawal closes admission and removes the selected permission before
 waiting for the writer. Once that removal is synced, an exit before the
@@ -287,7 +294,7 @@ validates each complete observation before saving it and again before returning
 any rows. It rejects duplicate descriptor numbers, conflicting observations,
 and a scan outside the selected second.
 
-In a build with `process-history`, the ordinary process card can also
+The ordinary process card can also
 read published observations while recording continues and after the writer
 exits. At opt-in each permission records the device and inode of the private
 parent and its `recording` directory (`files` for a controlled trial).
@@ -309,7 +316,7 @@ When the access record changes, the card checks the grant, clock, retention
 cutoff and cleanup before showing the observation again. An uncertain
 read during replacement can require a new selection. Replacing the
 recording or withdrawing access invalidates a pending reveal. The
-installed app still excludes these controlled scans and reads.
+installed app reads what its own choices saved and excludes the controlled scans.
 
 Each choice has a [writer](../collector/src/descriptors/trial/queue.rs) and
 four queue slots. Each slot holds up to two complete ticks within 4 MiB
@@ -517,9 +524,9 @@ checks, encoding, clearing buffers and estimating repeated bytes.
 These were separate runs during ordinary use. Workload varied. In isolation,
 wiping 6,350 synthetic 1,200-byte records took 1.70 to 1.79 ms with byte
 stores and 0.23 to 0.26 ms in chunks. The repeat still left only 1.3 ms of
-CPU time in its busiest minute before reaching 5%. Verify the complete
-recorder with storage, expiry and cleanup under the
-[E3 comparison](phase-0.md#cost-comparison) before rollout.
+CPU time in its busiest minute before reaching 5%. The complete recorder with
+storage, expiry and cleanup is [still to check](#still-to-check) under the
+[E3 comparison](phase-0.md#cost-comparison).
 
 ## C7 six-hour transfer replay
 
@@ -641,7 +648,14 @@ cargo test --locked --manifest-path desktop/Cargo.toml --bin flightdeck -- \
 Settings explains the socket lookup, the room each choice may take, what a path can give away and
 the deletion under each choice while it is still off.
 
-**Before rollout**, verify real user grants, idle and wake scheduling, and deletion through the
+With both choices off the helper still receives each second's processes, so a choice turned on
+starts within a second or two. *Measured* on 1 January 2027 on an M5 Pro over two minutes, it took
+0.12 ms of CPU a second, about 0.01% of a core, and 1.9 MiB, and the recorder beside it took no
+more than one without it.
+
+### Still to check
+
+Verify real user grants, idle and wake scheduling, and deletion through the
 installed recorder.
 Repeat the E3 measurements for both choices separately and together.
 The fixture establishes neither the cost of sustained recording nor coverage

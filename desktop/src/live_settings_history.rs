@@ -267,7 +267,7 @@ fn history_description(source: Source, state: State) -> String {
         _ => format!(
             "Save {detail} for all accessible processes on this Mac, for up to 12 hours or the \
              shorter recording period, in at most {}. {beside} Turning this off deletes what it \
-             saved.",
+             saved. Restarting this Mac turns it off too.",
             settings_space_text(source.allocated_max())
         ),
     }
@@ -320,7 +320,9 @@ mod tests {
             "{told}"
         );
         assert!(
-            told.contains("Turning this off deletes what it saved."),
+            told.contains(
+                "Turning this off deletes what it saved. Restarting this Mac turns it off too."
+            ),
             "{told}"
         );
     }
@@ -333,7 +335,9 @@ mod tests {
         assert!(told.contains("in at most 67 MB"), "{told}");
         assert!(told.contains("the paths of local sockets"), "{told}");
         assert!(
-            told.contains("Turning this off deletes what it saved."),
+            told.contains(
+                "Turning this off deletes what it saved. Restarting this Mac turns it off too."
+            ),
             "{told}"
         );
     }

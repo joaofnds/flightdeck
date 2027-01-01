@@ -600,12 +600,11 @@ leaves the page as it was.
 
 ### Process history in Settings
 
-The bundle leaves open file and socket histories off. Numeric traffic
-counts do not enable either history.
+The bundle offers the histories of open files and of sockets in Settings. Both
+permissions start off. Numeric traffic counts do not enable either history.
 
-Run `just process-history-check` to build the desktop, collector and recording
-helper with `process-history` alone. This checks the ordinary startup in a
-temporary home. Both permissions start off. In this build only the app's own
+`just desktop-test` tests the app with the bundle's features, and starts its
+recorder as the ordinary app does, in a temporary home. In this build only the app's own
 live recording offers the Settings switches. The recorder can resume a
 previous choice but cannot grant access. A named recording or playback
 does not start private collection. The app has no automation socket and
@@ -843,7 +842,8 @@ An automation build with matching `incident-probe` helpers accepts
 installed recording. Use a dedicated private folder. In that mode, turning a
 source on authorizes recording for **all accessible processes**. Files includes
 local socket paths. Internet sockets includes endpoints and listening ports.
-Each permission starts off and persists separately across recorder restarts.
+Each permission starts off and persists separately across recorder restarts. A restart
+of the Mac turns both off.
 History lasts at most 12 hours on the same boot, subject to the recording's
 shorter retention period. Turning a source off asks before deleting its history.
 

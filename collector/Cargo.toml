@@ -5,6 +5,9 @@ edition = "2024"
 publish = false
 
 [features]
+# The recorder a release ships keeps the two histories Settings offers, both off until the user
+# turns one on, so every build and test takes them. One without them refuses the app's launch.
+default = ["process-history"]
 process-history = ["recording_files/process-history"]
 incident-probe = ["process-history", "recording_files/fixtures"]
 
