@@ -692,7 +692,7 @@ mod tests {
         // and read each error and how often each paused.
         let missing = scratch::directory().join("missing.sock");
         let left = scratch::directory().join("left.sock");
-        drop(UnixListener::bind(&left).unwrap());
+        leave_socket(&left);
         let (mut missing_pauses, mut left_pauses) = (0, 0);
 
         let absent = run_socket_connect(missing.to_str().unwrap(), || {
@@ -710,6 +710,19 @@ mod tests {
         assert_eq!(missing_pauses, CONNECT_ATTEMPTS_MAX - 1);
         assert!(refused.is_err());
         assert_eq!(left_pauses, CONNECT_ATTEMPTS_MAX - 1);
+    }
+
+    /// Leaves the socket of an app that ended. A process another test starts at that moment holds
+    /// the listener too, until its own program runs.
+    fn leave_socket(path: &Path) {
+        drop(UnixListener::bind(path).unwrap());
+        for _ in 0..1_000 {
+            if UnixStream::connect(path).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("{} still takes connections", path.display());
     }
 
     #[test]
