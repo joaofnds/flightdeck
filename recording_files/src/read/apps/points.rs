@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::{Evidence, FileOwners, FileReadings, Losses, OwnersTotal, Ranking};
+use super::{Evidence, FileOwners, FileReadings, Losses, OwnerPlaces, OwnersTotal, Ranking};
 use crate::apps::KeyKind;
 use crate::convert::{f64_from_i64, f64_from_u64, u32_from_usize, usize_from_u32};
 use crate::level::Level;
@@ -235,13 +235,8 @@ impl OwnerPoints {
         files: &[Arc<FileOwners>],
         seconds: &Range<u64>,
     ) -> Result<Self, ReadError> {
-        for (index, owner) in drawn.iter().enumerate() {
-            assert!(
-                !drawn[..index].contains(owner),
-                "a chart draws each owner once"
-            );
-        }
         let kind = ranking.kind();
+        let mut lines = DrawnLines::new(drawn);
         let mut points = PointsRead::new(drawn.len());
         for file in files.iter().filter(|file| file.holds(ranking)) {
             if let FileReadings::Loss { second, losses, .. } = &file.readings {
@@ -274,8 +269,8 @@ impl OwnerPoints {
                 .iter()
                 .map(|point| point.owners_total)
                 .collect();
-            for (line, owner) in drawn.iter().enumerate() {
-                let Some(key_index) = file.keys.iter().position(|key| key == owner) else {
+            for (key_index, key) in file.keys.iter().enumerate() {
+                let Some(line) = lines.of(key) else {
                     continue;
                 };
                 file.owner_readings(key_index, taken.clone(), None, |point_index, summary| {
@@ -361,6 +356,40 @@ impl OwnerPoints {
                 owner_mean(kind, point.totals, (point.everyone.sum?, point.unread))
             }
         }
+    }
+}
+
+/// The line of each owner a chart draws, by the place of its name among all those its files name,
+/// so a name that file after file holds is looked up once.
+struct DrawnLines<'a> {
+    lines: BTreeMap<&'a (KeyKind, Vec<u8>), usize>,
+    places: OwnerPlaces<'a>,
+    /// That of the name at each place, none where the chart does not draw it.
+    at: Vec<Option<usize>>,
+}
+
+impl<'a> DrawnLines<'a> {
+    /// # Panics
+    ///
+    /// Where `drawn` names an owner twice.
+    fn new(drawn: &'a [(KeyKind, Vec<u8>)]) -> Self {
+        let lines: BTreeMap<_, _> = (drawn.iter().enumerate())
+            .map(|(line, owner)| (owner, line))
+            .collect();
+        assert_eq!(lines.len(), drawn.len(), "a chart draws each owner once");
+        Self {
+            lines,
+            places: OwnerPlaces::default(),
+            at: Vec::new(),
+        }
+    }
+
+    fn of(&mut self, key: &'a (KeyKind, Vec<u8>)) -> Option<usize> {
+        let place = self.places.of(key);
+        if place == self.at.len() {
+            self.at.push(self.lines.get(key).copied());
+        }
+        self.at[place]
     }
 }
 
