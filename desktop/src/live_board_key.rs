@@ -17,9 +17,9 @@ use crate::live_projection::{AppKeyed, REST_OF_MAC, owner_name};
 /// What a row calls the rest of the Mac where it has no other room to name an owner.
 const REST_SHORT: &str = "Rest";
 const KEY_ROW_GAP: f32 = 8.0;
-const SWATCH_GAP: f32 = 5.0;
+pub(super) const SWATCH_GAP: f32 = 5.0;
 const SWATCH_WIDTH: f32 = 8.0;
-const SWATCH_LINE_WIDTH: f32 = 10.0;
+pub(super) const SWATCH_LINE_WIDTH: f32 = 10.0;
 /// The room between two columns of a key under its plot.
 const KEY_COLUMN_GAP: f32 = 16.0;
 /// The room a key under its plot keeps for a reading, about the widest it gives, such as
@@ -439,6 +439,11 @@ pub(super) fn swatch_of(keyed: Keyed) -> Swatch {
 /// The swatch of what `color` fills, as in a table.
 pub(in super::super) fn swatch_area(color: u32) -> Div {
     swatch(color, Swatch::Area)
+}
+
+/// The swatch of a line in `color`.
+pub(super) fn swatch_line(color: u32) -> Div {
+    swatch(color, Swatch::Line)
 }
 
 fn swatch(color: u32, shape: Swatch) -> Div {

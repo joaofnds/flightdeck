@@ -851,3 +851,25 @@ fn a_range_past_one_read_s_memory_stays_coarser_for_a_while() {
     assert_eq!(chart.range_level(HOUR_SECONDS, MORNING), Level::TenSeconds);
     assert_eq!(chart.range_level(day, MORNING + 600), Level::TenMinutes);
 }
+
+#[gpui::test]
+fn a_line_that_stands_apart_from_its_layers_is_named(cx: &mut TestAppContext) {
+    // Goal: a reader knows what the line over the Apps is, which draws the highest second while the
+    // Apps under it draw a mean. Method: draw an hour, which is read in tens of seconds, by its
+    // averages and by its highest seconds, and then a minute, which is read in seconds.
+    let mut board = Board::open(cx, "board-line-apart");
+    let named = |board: &mut Board, way, seconds| {
+        board.page.update(&mut board.context, |page, cx| {
+            page.board_condense(way, cx);
+            page.set_range(Range::Last(seconds), cx);
+        });
+        board.context.run_until_parked();
+        assert!(board.shows("board-points:board-cpu"));
+        board.shows("board-points-line:board-cpu")
+    };
+
+    assert!(!named(&mut board, Condense::Average, HOUR_SECONDS));
+    assert!(named(&mut board, Condense::HighestSecond, HOUR_SECONDS));
+    assert!(!named(&mut board, Condense::HighestSecond, 60));
+    board.close();
+}

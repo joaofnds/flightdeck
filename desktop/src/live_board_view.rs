@@ -49,7 +49,9 @@ mod board_key;
 mod board_rows;
 use asked::ASKED_FOR;
 pub(super) use board_key::swatch_area;
-use board_key::{KeyText, Swatch, named_reading, swatch_of};
+use board_key::{
+    KeyText, SWATCH_GAP, SWATCH_LINE_WIDTH, Swatch, named_reading, swatch_line, swatch_of,
+};
 pub(super) use board_rows::lines_in_order;
 use board_rows::{Row, card_rows, key_rows};
 
@@ -1570,7 +1572,16 @@ fn board_heading(
         let selector = format!("board-whole-mac:{}", panel.id);
         return heading.child(trailing.children(note).debug_selector(move || selector));
     }
-    let averages = averages_text(panel, frame.plot.size.width).filter(fits);
+    let whole = averages_line(panel, frame.plot.size.width);
+    let mark = whole.map_or(0.0, |_| SWATCH_LINE_WIDTH + SWATCH_GAP);
+    let averages = averages_text(panel, frame.plot.size.width)
+        .filter(|note| note_fits(panel, text, (note, room - px(mark))));
+    let averages = averages.map(|note| {
+        let selector = format!("board-points-line:{}", panel.id);
+        let line = whole.map(|color| swatch_line(color).debug_selector(move || selector));
+        let row = div().flex().items_center().gap(px(SWATCH_GAP));
+        row.children(line).child(note)
+    });
     if large {
         let selector = format!("board-points:{}", panel.id);
         return heading.child(trailing.children(averages).debug_selector(move || selector));
@@ -1653,6 +1664,13 @@ fn averages_text(panel: &Panel, width: Pixels) -> Option<String> {
         Condense::Average | Condense::BusiestStretch => "busiest",
     };
     Some(format!("{highest} {} in {span}", stretch_name(stretch)))
+}
+
+/// The color of the line over the layers of `panel` where that line alone is what `averages_text`
+/// says, none where the layers are too.
+fn averages_line(panel: &Panel, width: Pixels) -> Option<u32> {
+    let whole = panel.lines.last()?;
+    condense::whole_apart(panel, width).then(|| charts::color(&whole.color))
 }
 
 fn seconds_text(seconds: u64) -> String {

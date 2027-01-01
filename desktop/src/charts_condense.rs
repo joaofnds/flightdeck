@@ -126,6 +126,20 @@ pub(crate) fn stretch_seconds(panel: &Panel, width: Pixels) -> Option<u64> {
     Some(stretch)
 }
 
+/// Whether the whole a stack adds up to draws the highest second of each of its points while the
+/// layers draw the mean of more, so that its line stands apart from them on a plot `width` wide.
+pub(crate) fn whole_apart(panel: &Panel, width: Pixels) -> bool {
+    let Some(clock) = panel_clock(panel) else {
+        return false;
+    };
+    let whole = panel.lines.last();
+    panel.stack == Some(true)
+        && whole.is_some_and(|whole| !stacked(panel, whole))
+        && clock.stride(clock.window.first) > TICK_SECONDS
+        && panel.board.condense == Condense::HighestSecond
+        && stretch_seconds(panel, width) == Some(TICK_SECONDS)
+}
+
 /// What the points of a chart draw. The lines of a stack share their stretches, those of the whole
 /// they add up to, since a layer stands on the ones below it at the same seconds.
 pub(super) struct Condensed<'a> {
