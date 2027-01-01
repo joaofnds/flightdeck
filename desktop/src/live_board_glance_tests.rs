@@ -167,7 +167,7 @@ fn the_key_of_two_minutes_names_the_apps_in_order_once_the_strip_is_let_go(
     let moving = (board.leaders(), board.level());
     board.release_strip(3.8125);
 
-    assert_eq!(board.stands(), (398, 517, false));
+    assert_eq!(board.stands(), (397, 516, false));
     assert_eq!(
         moving,
         (vec!["Builder".into(), "tool".into()], Level::Second)

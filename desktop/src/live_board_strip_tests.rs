@@ -268,7 +268,7 @@ fn the_strip_says_when_the_files_refuse_it(cx: &mut TestAppContext) {
     });
 
     let refused = ("Cannot be read".to_owned(), Some((4, 2)));
-    let whole = "Full recording".to_owned();
+    let whole = "Whole recording".to_owned();
     assert_eq!(said, (whole.clone(), refused, whole));
     board.close();
 }

@@ -32,7 +32,7 @@ const BAND_HEIGHT: f32 = 26.0;
 const BAND_CORNER: f32 = 4.0;
 /// The room the busiest part leaves above it.
 const BAND_TOP: f32 = 3.0;
-const CAPTION_WIDTH: f32 = 96.0;
+const CAPTION_WIDTH: f32 = 108.0;
 const EDGE_ROOM: f32 = 12.0;
 /// A time label closer to the strip's end than this would stand past it.
 const LABEL_ROOM: f32 = 20.0;
@@ -351,7 +351,7 @@ impl LiveDashboard {
         }
         // A recording kept for longer than the charts reach back shows its newest days alone.
         self.files_reach_cut().map_or_else(
-            || "Full recording".to_owned(),
+            || "Whole recording".to_owned(),
             |days| format!("Last {days} days"),
         )
     }
