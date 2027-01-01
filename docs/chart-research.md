@@ -1106,8 +1106,9 @@ things follow, the last two by inference:
      so the list tells of a warning as soon as the count does and agrees with it. Over one day of the
      owner's recording both gave 38 times for the fans and 30 for memory and the disk.
    - A busy processor is the one thing they tell apart. The count has each time it went over half
-     busy. The list names the Apps that worked hard, and a busy processor only for what those did not
-     do, since a second line for the same work reads as a second thing that happened.
+     busy. The list names the Apps that worked hard, and a busy processor only where those did less
+     than half of its work, since a second line for the same work reads as a second thing that
+     happened.
    - [The rules](../desktop/src/live_stretches.rs) turn on at one reading and off at a lower one, and
      bridge a few quiet minutes, so work that pauses for a moment counts once.
    - A stretch nobody recorded has no lane under it, where a quiet one has an empty lane, since

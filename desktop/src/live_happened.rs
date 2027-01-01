@@ -130,7 +130,8 @@ pub(crate) fn happened<Apps: AppReads>(
             });
         }
     });
-    for seconds in stretches(&others, range, HALF_BUSY) {
+    let untold = happened_untold(others, &lines.processor.reads);
+    for seconds in stretches(&untold, range, HALF_BUSY) {
         happenings.push(processor_busy(lines, seconds));
     }
     for seconds in stretches(&lines.graphics.reads, range, HALF_BUSY) {
@@ -166,6 +167,19 @@ fn happened_take(others: &mut [LineStretch], reads: &[LineStretch], seconds: &Ra
     for other in &mut others[places] {
         other.value -= mean(reads, &other.seconds).unwrap_or(0.0);
     }
+}
+
+/// What is still to tell of the processor, which read `whole`, of which `others` is what no App is
+/// told to have done: the whole of it where that is most of it, since the lines of the Apps then
+/// say little of how busy it was.
+fn happened_untold(mut others: Vec<LineStretch>, whole: &[LineStretch]) -> Vec<LineStretch> {
+    assert_eq!(others.len(), whole.len());
+    for (other, whole) in others.iter_mut().zip(whole) {
+        if share(other.value, whole.value) > LED_SHARE_MIN {
+            other.value = whole.value;
+        }
+    }
+    others
 }
 
 /// What many Apps did together, beside what any App is told to have done alone.

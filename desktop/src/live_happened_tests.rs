@@ -224,6 +224,21 @@ fn a_busy_processor_is_told_beside_an_app_that_did_little_of_its_work() {
 }
 
 #[test]
+fn a_processor_is_told_busy_where_most_of_its_work_is_told_of_no_app() {
+    // Goal: a processor over half busy is told though neither the App named nor the others were.
+    // Method: an App at 21% all hour, and for twenty minutes of it a processor at 69%.
+    let steady = line("Steady", |_| Some(21.0));
+
+    assert_eq!(
+        processor_happened(during(20..40, 69.0, 25.0), vec![steady]),
+        [
+            told(20..40, BUSY, "69% on average, with Steady ahead at 21%"),
+            told(0..60, "Steady worked hard", "21% on average"),
+        ]
+    );
+}
+
+#[test]
 fn a_busy_processor_is_told_from_where_the_work_of_one_app_ended() {
     // Goal: what many Apps did is not hidden by what one did right before.
     // Method: an App at 50% for the first half of an hour the processor is busy all through.
