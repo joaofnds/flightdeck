@@ -15,13 +15,17 @@ use crate::lifecycle::{RecordingLock, acl, owned_private};
 use crate::names::Name;
 use crate::retention::RetentionPeriod;
 
+mod checked;
 mod permission;
+pub use checked::Checked;
 use permission::Locked;
 pub(super) use permission::Permission;
 pub use permission::Withdrawal;
 
 // A descriptor slot holds one immutable list and a replaceable file of observations.
 pub(super) const SLOTS: usize = 128;
+/// The most minutes one choice keeps: twelve hours of them, and room for those a restart splits.
+const MINUTES_MAX: usize = 768;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Layout {
@@ -42,7 +46,7 @@ impl Layout {
         match self {
             Self::Single => SLOTS,
             Self::Lists => 2 * SLOTS,
-            Self::Minutes => 768,
+            Self::Minutes => MINUTES_MAX,
         }
     }
 }
@@ -52,6 +56,8 @@ const MINUTE_TAG: u8 = 8;
 pub(super) const PAYLOAD_MAX: usize = 32 * 1024;
 pub(super) const MINUTE_MAX: usize = 512 * 1024;
 const RESERVE: u64 = 1024 * 1024;
+const _: () = assert!(RESERVE < Source::Files.allocated_max());
+const _: () = assert!(RESERVE < Source::Network.allocated_max());
 const ACCESS: &str = "access";
 const PROGRESS: &str = ".progress.tmp";
 const PENDING: &str = "pending";
@@ -65,7 +71,10 @@ pub(super) struct Storage<Guard = RecordingLock> {
     /// The disk blocks of each minute checked or sealed since this archive was opened. Only the cut
     /// changes a minute's file, so a minute is checked again once the cut is near it, and no save
     /// reads a full history.
-    checked: HashMap<u64, u64>,
+    blocks: HashMap<u64, u64>,
+    /// The minutes checked or sealed by this opening and the earlier ones of the same caller, for
+    /// the next to read only what changed.
+    pub(super) checked: Checked,
     /// The minute this writer sealed last and its last scan, so the next save need not read it.
     pub(super) newest: Option<(u64, minutes::End)>,
     pub(super) layout: Layout,
@@ -273,7 +282,8 @@ impl<Guard> Storage<Guard> {
             identity: Self::identity(parent, source, layout)?,
             recording: None,
             listing: Listing::new(),
-            checked: HashMap::new(),
+            blocks: HashMap::new(),
+            checked: Checked::default(),
             newest: None,
             layout,
             source,
@@ -556,8 +566,9 @@ impl Storage {
     }
 
     pub fn clean(&mut self, access: Option<&Access>) -> Result<(), Error> {
-        self.checked
-            .retain(|&time, _| access.is_some_and(|state| !minutes::near_cut(state, time)));
+        let whole = |time| access.is_some_and(|state| !minutes::near_cut(state, time));
+        self.blocks.retain(|&time, _| whole(time));
+        self.checked.retain(whole);
         let mut failed = self.remove(&Name::text(PENDING)).is_err();
         let (times, complete) = self.times()?;
         if self.layout == Layout::Lists
@@ -578,7 +589,7 @@ impl Storage {
                     failed |= self.remove(&Name::decimal(time)).is_err();
                 } else if self.layout == Layout::Minutes
                     && let Some(state) = access
-                    && !self.checked.contains_key(&time)
+                    && !self.blocks.contains_key(&time)
                 {
                     failed |= self.check_minute(state, time).is_err();
                 }
@@ -592,9 +603,18 @@ impl Storage {
     }
 
     fn check_minute(&mut self, state: &Access, time: u64) -> Result<(), Error> {
-        minutes::trim(self, state, time)?;
-        let file = self.directory.open_regular(&Name::decimal(time))?;
-        self.checked.insert(time, file.metadata()?.blocks());
+        let name = Name::decimal(time);
+        let mut file = self.directory.open_regular(&name)?.metadata()?;
+        if !self.checked.holds(time, state.grant, &file) {
+            minutes::trim(self, state, time)?;
+            if minutes::near_cut(state, time) {
+                // The trim may have put a shorter file in its place.
+                file = self.directory.open_regular(&name)?.metadata()?;
+            } else {
+                self.checked.note(time, state.grant, &file);
+            }
+        }
+        self.blocks.insert(time, file.blocks());
         Ok(())
     }
 
@@ -628,7 +648,9 @@ impl Storage {
         self.directory
             .rename_exclusive(&Name::text(PENDING), &Name::decimal(time))?;
         if self.layout == Layout::Minutes {
-            self.checked.insert(time, staging.metadata()?.blocks());
+            let file = staging.metadata()?;
+            self.blocks.insert(time, file.blocks());
+            self.checked.note(time, state.grant, &file);
         }
         self.directory.sync()?;
         Ok(())
@@ -683,8 +705,8 @@ impl Storage {
         let reuse = replacing.is_some_and(|slot| names.contains(&Name::decimal(slot)));
         for name in names {
             let time = name.as_str().parse().ok();
-            let used = if let Some(&checked) = time.and_then(|time| self.checked.get(&time)) {
-                checked
+            let used = if let Some(&known) = time.and_then(|time| self.blocks.get(&time)) {
+                known
             } else {
                 let file = self.directory.open_regular(&name)?;
                 self.private(&file)?;

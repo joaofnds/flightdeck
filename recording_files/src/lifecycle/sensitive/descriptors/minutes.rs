@@ -9,7 +9,7 @@ use super::{
 };
 use crate::directory::Directory;
 use crate::lifecycle::sensitive::Archive;
-use crate::lifecycle::sensitive::storage::{Access, Storage, Withdrawal};
+use crate::lifecycle::sensitive::storage::{Access, Checked, Storage, Withdrawal};
 use crate::open_file::Rows;
 use crate::retention::{ClockReading, NANOSECONDS_PER_SECOND, RetentionPeriod};
 
@@ -281,11 +281,24 @@ impl Store {
         now: &ClockReading,
         period: RetentionPeriod,
     ) -> Result<Option<Self>, Error> {
-        let storage = match Storage::application(parent, source, false, None) {
+        Self::reopen_in(parent, source, now, period, &Checked::default())
+    }
+
+    /// Resume an archive this program had open before, without reading again the minutes it
+    /// checked then and nothing changed since.
+    pub fn reopen_in(
+        parent: &Directory,
+        source: Source,
+        now: &ClockReading,
+        period: RetentionPeriod,
+        checked: &Checked,
+    ) -> Result<Option<Self>, Error> {
+        let mut storage = match Storage::application(parent, source, false, None) {
             Ok(storage) => storage,
             Err(Error::Missing) => return Ok(None),
             Err(error) => return Err(error),
         };
+        storage.checked = checked.clone();
         // saved() checks the separate permission against this exact recording.
         let saved = storage.saved()?;
         // Settings or the previous worker could have published after the

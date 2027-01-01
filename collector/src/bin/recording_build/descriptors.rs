@@ -9,7 +9,7 @@ use collector::descriptors::{PendingScans, Source};
 use collector::recording::retention_reading;
 use recording_files::directory::Directory;
 use recording_files::lifecycle::AppendPosition;
-use recording_files::lifecycle::sensitive::descriptors::Store;
+use recording_files::lifecycle::sensitive::descriptors::{Checked, Store};
 use recording_files::names::Name;
 use recording_files::retention::{ClockReading, RetentionPeriod};
 use recording_files::second::Tick;
@@ -313,6 +313,8 @@ struct History<'a> {
     enabled: [bool; 2],
     renew_at: u64,
     retry_at: [Option<u64>; 2],
+    /// A session ends every nine minutes, and the next would read a whole history again.
+    checked: [Checked; 2],
     streams: Streams,
 }
 
@@ -328,6 +330,7 @@ impl<'a> History<'a> {
             enabled: [false; 2],
             renew_at: 0,
             retry_at: [None; 2],
+            checked: Default::default(),
             streams: Streams::Off,
         })
     }
@@ -390,7 +393,7 @@ impl<'a> History<'a> {
         let source = Self::SOURCES[i];
         // Resume also finishes interrupted deletion, including on startup
         // with both permissions off. Never grant a failed archive access.
-        match Store::resume_in(self.parent, source, now, period) {
+        match Store::reopen_in(self.parent, source, now, period, &self.checked[i]) {
             Ok(store) => {
                 self.retry_at[i] = None;
                 store
