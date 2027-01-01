@@ -322,14 +322,14 @@ of its bands, or null where the page has no such module or the recording does no
 App. It speaks of the range or of the second held, never of the one under the pointer.
 
 What happened lists the stretches of the range in which something stood out, the newest first: an
-App that used a fifth of the processor or more, a processor over half busy for which no such App
-worked half of the time, graphics over half busy, a busy disk or network, memory that grew by 4 GB
-within five minutes, fans that spun up to 2,500 rpm or more, a memory or heat pressure macOS put
-over its calm level, and forty minutes or more at rest. A minute that was mostly not read ends a
-stretch. `page` answers under `happened` when each began, how long it lasted and what it was, or
-null where the page has no such module. `happened N` shows the stretch in place N of that list, from
-0, in every graph, as a press on it does. Where the graphs average more than a minute it reads the
-minutes the page Keeps coming back reads, so a longer range leaves nothing out.
+App that used a fifth of the processor or more, a processor over half busy with work that no such
+App did, graphics over half busy, a busy disk or network, memory that grew by 4 GB within five
+minutes, fans that spun up to 2,500 rpm or more, a memory or heat pressure macOS put over its calm
+level, and forty minutes or more at rest. A minute that was mostly not read ends a stretch. `page`
+answers under `happened` when each began, how long it lasted and what it was, or null where the page
+has no such module. `happened N` shows the stretch in place N of that list, from 0, in every graph,
+as a press on it does. Where the graphs average more than a minute it reads the minutes the page
+Keeps coming back reads, so a longer range leaves nothing out.
 
 Over that list it tells what is still going, while the charts follow the newest second: an App that
 kept four fifths of a core or more busy for six recorded hours or longer with no pause over five
@@ -341,19 +341,19 @@ in view, and `press` with such a name shows all of it in every graph. Where the 
 grows holds more than all others together, the Simple page says so over its graph of memory, marks
 Memory in its list, and opens on memory unless the user picked a part.
 
-Keeps coming back counts how often each of eight things happened over the last day or the last
-week: the processor or the graphics over half busy, memory that grew, a busy disk or network, fans
-that spun up, and the two pressures. It counts the minutes of the recording whatever range the
-graphs show, by the rules of What happened, and each time has the color of the App that did most in
-it. `repeats day` and `repeats week` pick how far back it counts, `repeats kinds` and `repeats apps`
-whether by what happened or by App. `repeats open KIND` lists the times of one kind, or closes the
-list, `repeats apart APP_NAME` makes the times an App led stand out, `repeats point KIND
-UNIX_SECOND` rests the pointer on a time and `repeats point none` takes it away, and `repeats show
-KIND N` shows the time in place N of the list, from 0, in every graph, as a press on it does. The
-kinds are `processor`, `graphics`, `memory`, `disk`, `network`, `fans`, `memory-pressure` and
-`heat-pressure`. `page` answers under `repeats` the stretch counted, the parts of it somebody
-recorded, and each kind and each App with its times, or null where the page has no such module.
-`wait` waits until it is counted.
+Keeps coming back counts how often each of eight things happened over the last day or the last week:
+the processor or the graphics over half busy, memory that grew, a busy disk or network, fans that
+spun up, and the two pressures. It counts the minutes of the recording whatever range the graphs
+show, by the rules of What happened, though a busy processor counts here whoever kept it so, and
+each time has the color of the App that did most in it. `repeats day` and `repeats week` pick how
+far back it counts, `repeats kinds` and `repeats apps` whether by what happened or by App. `repeats
+open KIND` lists the times of one kind, or closes the list, `repeats apart APP_NAME` makes the times
+an App led stand out, `repeats point KIND UNIX_SECOND` rests the pointer on a time and `repeats
+point none` takes it away, and `repeats show KIND N` shows the time in place N of the list, from 0,
+in every graph, as a press on it does. The kinds are `processor`, `graphics`, `memory`, `disk`,
+`network`, `fans`, `memory-pressure` and `heat-pressure`. `page` answers under `repeats` the stretch
+counted, the parts of it somebody recorded, and each kind and each App with its times, or null where
+the page has no such module. `wait` waits until it is counted.
 
 This Mac names what the Mac is and gives each reading that is one number, such as the time since it
 started, its swap or the battery's charge cycles, at the second the page shows. `page` answers them

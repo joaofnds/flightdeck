@@ -241,9 +241,14 @@ pub(crate) fn summed(left: &[LineStretch], right: &[LineStretch]) -> Vec<LineStr
 
 /// Those of `reads` that reach into `seconds`.
 pub(crate) fn within<'a>(reads: &'a [LineStretch], seconds: &Range<u64>) -> &'a [LineStretch] {
+    &reads[places(reads, seconds)]
+}
+
+/// The places of those of `reads` that reach into `seconds`.
+pub(crate) fn places(reads: &[LineStretch], seconds: &Range<u64>) -> Range<usize> {
     let from = reads.partition_point(|read| read.seconds.end <= seconds.start);
     let to = reads.partition_point(|read| read.seconds.start < seconds.end);
-    &reads[from..to]
+    from..to
 }
 
 /// How many of `seconds` the reading `read`, which reaches into them, covers.

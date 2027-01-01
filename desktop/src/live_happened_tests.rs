@@ -148,33 +148,93 @@ fn a_mac_at_rest_is_quiet_only_for_long() {
     assert_eq!(rested(39), []);
 }
 
-#[test]
-fn a_busy_processor_is_told_where_no_app_tells_of_it_alone() {
-    // Goal: a Mac that many Apps keep busy together does not read as one where nothing happened,
-    // and one App's work is not told twice. Method: keep the processor at 60% for ten minutes, for
-    // which the biggest App takes 15%, then 40% of it for the last six of them, then for four.
-    let busy = |builder: Range<u64>| {
-        let lines = Lines {
-            processor: line("Whole Mac", during(10..20, 60.0, 10.0)),
-            processor_apps: vec![
-                line("Editor", during(10..20, 15.0, 1.0)),
-                line("Builder", during(builder, 40.0, 0.0)),
-            ],
-            ..Lines::default()
-        };
-        happened(&lines, &HOUR)
+/// What happened in an hour whose processor reads `processor` while `apps` worked.
+fn processor_happened(
+    processor: impl Fn(u64) -> Option<f32>,
+    apps: Vec<Line>,
+) -> Vec<(Range<u64>, String, String)> {
+    let lines = Lines {
+        processor: line("Whole Mac", processor),
+        processor_apps: apps,
+        ..Lines::default()
     };
-    let whole = |ahead: &str| {
-        let detail = format!("60% on average, with {ahead}");
-        said(minutes(10..20), "The processor was busy", &detail)
-    };
-    let worked = |seconds| said(seconds, "Builder worked hard", "40% on average");
+    let happened = happened(&lines, &HOUR).into_iter();
+    let told = happened.map(|told| {
+        let Range { start, end } = told.seconds;
+        let minutes = (start - FIRST) / 60..(end - FIRST) / 60;
+        (minutes, told.title.clone(), told.detail())
+    });
+    told.collect()
+}
 
-    assert_eq!(busy(0..0), [whole("Editor ahead at 15%")]);
-    assert_eq!(busy(14..20), [worked(minutes(14..20))]);
+fn told(minutes: Range<u64>, title: &str, detail: &str) -> (Range<u64>, String, String) {
+    (minutes, title.into(), detail.into())
+}
+
+const BUSY: &str = "The processor was busy";
+
+#[test]
+fn a_processor_many_apps_keep_busy_is_told() {
+    // Goal: a Mac that many Apps keep busy together does not read as one where nothing happened.
+    // Method: keep the processor at 60% for ten minutes, of which the biggest App takes 15%.
+    let editor = line("Editor", during(10..20, 15.0, 1.0));
+
     assert_eq!(
-        busy(16..20),
-        [worked(minutes(16..20)), whole("Builder ahead at 16%")]
+        processor_happened(during(10..20, 60.0, 10.0), vec![editor]),
+        [told(
+            10..20,
+            BUSY,
+            "60% on average, with Editor ahead at 15%"
+        )]
+    );
+}
+
+#[test]
+fn a_busy_processor_is_not_told_again_beside_the_app_that_kept_it_busy() {
+    // Goal: one App's work is told once, and the minutes others worked through its pause once too.
+    // Method: an App that does two thirds of the work in two bouts, four minutes apart.
+    let bouts = |minute| match minute {
+        10..22 | 26..38 => Some(40.0),
+        _ => Some(0.0),
+    };
+
+    assert_eq!(
+        processor_happened(during(10..38, 60.0, 10.0), vec![line("Builder", bouts)]),
+        [
+            told(26..38, "Builder worked hard", "40% on average"),
+            told(22..26, BUSY, "60% on average"),
+            told(10..22, "Builder worked hard", "40% on average"),
+        ]
+    );
+}
+
+#[test]
+fn a_busy_processor_is_told_beside_an_app_that_did_little_of_its_work() {
+    // Goal: an App that works a little all day does not hide what others did meanwhile.
+    // Method: an App at 21% all hour, and for twenty minutes of it a processor at 95%.
+    let steady = line("Steady", |_| Some(21.0));
+
+    assert_eq!(
+        processor_happened(during(20..40, 95.0, 25.0), vec![steady]),
+        [
+            told(20..40, BUSY, "95% on average, with Steady ahead at 21%"),
+            told(0..60, "Steady worked hard", "21% on average"),
+        ]
+    );
+}
+
+#[test]
+fn a_busy_processor_is_told_from_where_the_work_of_one_app_ended() {
+    // Goal: what many Apps did is not hidden by what one did right before.
+    // Method: an App at 50% for the first half of an hour the processor is busy all through.
+    let builder = line("Builder", during(0..30, 50.0, 0.0));
+
+    assert_eq!(
+        processor_happened(|_| Some(60.0), vec![builder]),
+        [
+            told(30..60, BUSY, "60% on average"),
+            told(0..30, "Builder worked hard", "50% on average"),
+        ]
     );
 }
 

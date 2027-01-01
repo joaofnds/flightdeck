@@ -8,7 +8,7 @@ use crate::charts::states::StateRow;
 use crate::live_board_format::Format;
 use crate::live_stretches::{
     DISK_BUSY, FANS_SPUN_UP, HALF_BUSY, NETWORK_BUSY, PRESSED, QUIET, WORKED, covered, highest,
-    mean, rises, stretches, summed, within,
+    mean, places, rises, stretches, summed, within,
 };
 
 /// A stretch that stood out.
@@ -108,8 +108,6 @@ const HIGHEST_SECONDS_MAX: u64 = 10;
 
 /// The part of what the whole Mac did from which one App is said to have done it.
 const LED_SHARE_MIN: f32 = 0.5;
-/// The part of a busy processor's time from which one App that worked hard tells of all of it.
-const WORKED_SHARE_MIN: f32 = 0.5;
 
 /// What stood out in `lines` over wall seconds `range`, the newest first.
 pub(crate) fn happened<Apps: AppReads>(
@@ -117,20 +115,21 @@ pub(crate) fn happened<Apps: AppReads>(
     range: &Range<u64>,
 ) -> Vec<Happening> {
     let mut happenings = Vec::new();
+    // What the processor did that no App is told to have done.
+    let mut others = lines.processor.reads.clone();
     lines.processor_apps.each(WORKED.on, |name, reads| {
-        let stretches = stretches(reads, range, WORKED);
-        happenings.extend(stretches.into_iter().map(|seconds| Happening {
-            title: format!("{name} worked hard"),
-            details: usual_and_most(reads, &seconds, Format::Percent),
-            seconds,
-        }));
+        for seconds in stretches(reads, range, WORKED) {
+            happened_take(&mut others, reads, &seconds);
+            happenings.push(Happening {
+                title: format!("{name} worked hard"),
+                details: usual_and_most(reads, &seconds, Format::Percent),
+                seconds,
+            });
+        }
     });
-    let mut busy = stretches(&lines.processor.reads, range, HALF_BUSY);
-    busy.retain(|seconds| !happened_by_one(&happenings, seconds));
-    happenings.extend(
-        busy.into_iter()
-            .map(|seconds| processor_busy(lines, seconds)),
-    );
+    for seconds in stretches(&others, range, HALF_BUSY) {
+        happenings.push(processor_busy(lines, seconds));
+    }
     for seconds in stretches(&lines.graphics.reads, range, HALF_BUSY) {
         happenings.push(Happening {
             title: "The graphics were busy".into(),
@@ -162,17 +161,15 @@ pub(crate) fn happened<Apps: AppReads>(
     happenings
 }
 
-/// Whether one of `worked`, each the work of an App, stood for enough of `seconds` to tell of them.
-fn happened_by_one(worked: &[Happening], seconds: &Range<u64>) -> bool {
-    let all = seconds_f32(seconds.end - seconds.start);
-    worked.iter().any(|app| {
-        let first = app.seconds.start.max(seconds.start);
-        let end = app.seconds.end.min(seconds.end);
-        share(seconds_f32(end.saturating_sub(first)), all) >= WORKED_SHARE_MIN
-    })
+/// Takes from `others` what one App, which read `reads`, did over `seconds`.
+fn happened_take(others: &mut [LineStretch], reads: &[LineStretch], seconds: &Range<u64>) {
+    let places = places(others, seconds);
+    for other in &mut others[places] {
+        other.value -= mean(reads, &other.seconds).unwrap_or(0.0);
+    }
 }
 
-/// What many Apps did together, none of which worked hard for long enough to be told alone.
+/// What many Apps did together, beside what any App is told to have done alone.
 fn processor_busy<Apps: AppReads>(lines: &LinesOf<Apps>, seconds: Range<u64>) -> Happening {
     let ahead = ahead(&lines.processor_apps, &seconds);
     let ahead = ahead.map(|ahead| ahead_said(ahead, Format::Percent));
