@@ -275,8 +275,45 @@ fn memory_reads_what_the_mac_has_in_use_where_the_apps_are_charged_for_more() {
         (memory["reading"].clone(), highest(&page, "Whole Mac"))
     });
 
-    let expected = (json!("2.0 GB"), (json!("3.0"), json!(MAC_BUSIEST)));
+    let expected = (json!("2.0 GB"), (json!("3.00"), json!(MAC_BUSIEST)));
     assert_eq!(read, [expected.clone(), expected.clone(), expected]);
+}
+
+#[test]
+fn a_graph_of_apps_tells_the_small_ones_apart() {
+    // Goal: Apps that hold little don't all read a tenth of a gigabyte in the card and the Data
+    // table of a graph, beside a list that tells them apart.
+    // Method: two Apps that hold about a tenth of a gigabyte each, read in both.
+    let seconds = (6_000..6_180).map(|second| {
+        format!(
+            "second {second}\nreading memory_anonymous_bytes {GIBIBYTE}\n\
+             reading memory_purgeable_bytes 0\nreading memory_wired_bytes {GIBIBYTE}\n\
+             reading memory_compressed_bytes 0\n\
+             process 100 alpha /Applications/Alpha.app\nusage footprint_bytes 139000000\n\
+             process 101 beta /Applications/Beta.app\nusage footprint_bytes 97000000\n"
+        )
+    });
+    let stated: String = seconds.collect();
+    let recording = recording_path("over-memory-small");
+    assert_eq!(recording_files::stated::write(&stated, &recording), Ok(180));
+    let mut pages = Pages::open(&recording).unwrap();
+    result(&mut pages, "navigate memory-dashboard");
+
+    result(&mut pages, "hover board-memory 6100");
+    let card = result(&mut pages, "page")["hover_card"].clone();
+    result(&mut pages, "table board-memory");
+    let page = result(&mut pages, "page");
+
+    let rows = [
+        "Rest of the Mac 1.78",
+        "Whole Mac 2.00",
+        "Alpha 0.13",
+        "Beta 0.09",
+        "Other apps 0",
+    ];
+    assert_eq!(card, json!(rows));
+    let table = ["Whole Mac", "Alpha", "Beta"].map(|app| highest(&page, app).0);
+    assert_eq!(table, [json!("2.00"), json!("0.13"), json!("0.09")]);
 }
 
 #[test]

@@ -141,7 +141,7 @@ fn a_chart_of_one_app_keeps_the_hundredths_of_what_it_did() {
     // Goal: the graph of an App reads as its row of the table does, where most Apps would all read
     // less than a tenth.
     // Method: read what a small App used in each format whose readings the table gives hundredths.
-    let said = |format, alone, value| ChartFormat { format, alone }.reading(value);
+    let said = |format, fine, value| ChartFormat { format, fine }.reading(value);
     let small = Some(0.034);
 
     assert_eq!(said(Format::Watts, false, small), "<0.1 W");

@@ -291,7 +291,7 @@ fn whole_said(panel: &Panel, value: Option<f32>) -> String {
     };
     let format = ChartFormat {
         format: graph.format(),
-        alone: false,
+        fine: false,
     };
     format.whole(value, panel.board.installed)
 }

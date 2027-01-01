@@ -3,7 +3,7 @@ use crate::live_board_format::{ChartFormat, Format};
 
 const GIGABYTES: ChartFormat = ChartFormat {
     format: Format::Gigabytes,
-    alone: false,
+    fine: false,
 };
 
 #[test]

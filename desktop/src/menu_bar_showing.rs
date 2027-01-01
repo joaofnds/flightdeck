@@ -193,7 +193,7 @@ fn says(choice: &ReadingChoice, recent: &Recent) -> Option<String> {
     let of = |format, value, all: Option<f32>| {
         let format = ChartFormat {
             format,
-            alone: false,
+            fine: false,
         };
         format.whole(Some(value), all)
     };

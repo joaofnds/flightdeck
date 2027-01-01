@@ -313,7 +313,15 @@ impl LiveDashboard {
     pub(super) fn board_chart_format(&self, panel: &Panel) -> ChartFormat {
         ChartFormat {
             format: self.board_format(&panel.id),
-            alone: panel.board.alone,
+            fine: panel.board.alone,
+        }
+    }
+
+    /// How the card and the Data table of `panel` say them, a row for each of its lines.
+    pub(super) fn board_row_format(&self, panel: &Panel) -> ChartFormat {
+        ChartFormat {
+            format: self.board_format(&panel.id),
+            fine: panel.board.alone || panel.board.owners.count > 0,
         }
     }
 
@@ -996,7 +1004,7 @@ impl LiveDashboard {
         (index, second): (Option<usize>, u64),
         cx: &gpui::App,
     ) -> Vec<TooltipRow> {
-        let format = self.board_chart_format(panel);
+        let format = self.board_row_format(panel);
         let listed = self.board_tooltip_listed((panel, plot), index, cx);
         // Where a stack ends at what its layers add up to, so does the row of its end.
         let read = |line: usize| self.chart_line_shown(panel, line, index).0;
@@ -1245,7 +1253,7 @@ impl LiveDashboard {
         let line = tooltip_line(panel)?;
         let name = &panel.lines.get(line)?.name;
         let width = self.plots.last_width(&panel.id)?;
-        let format = self.board_chart_format(panel);
+        let format = self.board_row_format(panel);
         if panel.board.condense == Condense::BusiestStretch
             && let Some(seconds) = condense::stretch_seconds(panel, width)
         {

@@ -277,7 +277,7 @@ impl LiveDashboard {
     fn flow_format(&self, part: Part) -> ChartFormat {
         ChartFormat {
             format: format_of(part),
-            alone: self.flow_singled(part),
+            fine: self.flow_singled(part),
         }
     }
 

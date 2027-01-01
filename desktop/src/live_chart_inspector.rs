@@ -187,7 +187,7 @@ impl LiveDashboard {
             scroll,
             close_stop,
         };
-        let format = self.board_chart_format(panel);
+        let format = self.board_row_format(panel);
         inspector.arrange((panel, format), self.displayed_range());
         self.chart_inspector = Some(inspector);
         cx.notify();
@@ -248,7 +248,7 @@ impl LiveDashboard {
         let inspector = self.chart_inspector.take();
         self.chart_inspector = inspector.and_then(|mut inspector| {
             let panel = chart_inspector_panel(&self.panels, &inspector.panel_id)?;
-            let format = self.board_chart_format(panel);
+            let format = self.board_row_format(panel);
             inspector.arrange((panel, format), self.displayed_range());
             Some(inspector)
         });
@@ -670,7 +670,7 @@ impl LiveDashboard {
 
     /// What the table of `panel` says, a row for each of its lines.
     fn chart_inspector_rows(&self, panel: &Panel, inspector: &ChartInspector) -> Vec<ChartDataRow> {
-        let format = self.board_chart_format(panel);
+        let format = self.board_row_format(panel);
         let index = self.chart_inspection_index(panel);
         // A reading on its way has nothing said of it.
         let left_out = self.chart_inspector_left_out();
@@ -1209,7 +1209,7 @@ mod tests {
     fn of_the_mac(format: Format) -> ChartFormat {
         ChartFormat {
             format,
-            alone: false,
+            fine: false,
         }
     }
 

@@ -238,19 +238,20 @@ pub(crate) fn limit_label(panel: &Panel, format: Format, scale: Scale, value: f3
     }
 }
 
-/// How a chart says its readings. One that draws an App or a process alone keeps the hundredths the
-/// table of Apps tells its rows apart by, since most of them do little.
+/// How a chart says its readings.
 #[derive(Clone, Copy)]
 pub(crate) struct ChartFormat {
     pub(crate) format: Format,
-    pub(crate) alone: bool,
+    /// Whether it keeps the hundredths the table of Apps tells its rows apart by, since most Apps
+    /// and processes do little.
+    pub(crate) fine: bool,
 }
 
 impl ChartFormat {
     /// The number of a reading that keeps its hundredths, without its unit.
     fn hundredths(self, value: Option<f32>) -> Option<String> {
         let kept = matches!(self.format, Format::Gigabytes | Format::Watts);
-        value.filter(|_| self.alone && kept).map(hundredths)
+        value.filter(|_| self.fine && kept).map(hundredths)
     }
 
     /// As `Format::reading`.

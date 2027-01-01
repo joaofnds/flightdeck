@@ -808,7 +808,7 @@ span_mean_cases! {
         "chart-tooltip-row:board-cpu:Surge:20%";
     a_hovered_span_of_memory_by_app_reads_each_app_s_mean, "memory-dashboard",
         "board-memory-plot", FOOTPRINT_BYTES, [1 << 29, 1 << 31],
-        "chart-tooltip-row:board-memory:Surge:0.4";
+        "chart-tooltip-row:board-memory:Surge:0.40";
 }
 
 #[gpui::test]

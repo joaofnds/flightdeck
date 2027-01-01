@@ -88,13 +88,13 @@ impl LiveDashboard {
             whole,
             format: ChartFormat {
                 format: format_of(part),
-                alone: false,
+                fine: false,
             },
             calm: part.calm(),
         };
         if let Some(singled) = singled {
             split.whole = used(part, &singled.app).to_f32();
-            split.format.alone = true;
+            split.format.fine = true;
             split.calm = 0.0;
         }
         let (Some(starters), Some(table), Some(whole_mac)) =
