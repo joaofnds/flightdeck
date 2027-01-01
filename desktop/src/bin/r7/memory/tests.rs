@@ -72,3 +72,35 @@ fn a_descendant_with_the_recorders_name_is_not_a_second_direct_child() {
     assert_eq!(result["builder_peak_bytes"], 30);
     assert_eq!(result["nested_collector_samples"], 1);
 }
+
+#[test]
+fn a_top_that_runs_as_root_is_counted_and_fails_no_sample() {
+    // Goal: the recorder's top, whose footprint macOS gives root alone, leaves a run conclusive.
+    // Method: start top under a shell that ends it once its input closes, wait for the sweep
+    // that finds it, and take one more with a report of its own.
+    let mut shell = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "/usr/bin/top -l 0 -s 60 -stats pid > /dev/null & read line; kill $!",
+        ])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let root = super::process_id(shell.id()).unwrap();
+    let found = (0..500).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let mut sweep = super::Report::default();
+        sweep.sample(root).unwrap();
+        sweep.summary()["unmeasured_top_samples"] == 1
+    });
+
+    let mut report = super::Report::default();
+    report.sample(root).unwrap();
+    shell.wait().unwrap();
+    let result = report.summary();
+
+    assert!(found);
+    assert_eq!(result["sample_failures"], 0);
+    assert_eq!(result["unmeasured_top_samples"], 1);
+    assert_eq!(result["processes_max"], 2);
+}

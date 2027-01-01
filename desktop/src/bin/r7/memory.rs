@@ -120,6 +120,8 @@ struct Report {
     samples: u32,
     skipped: u32,
     failures: u32,
+    /// The samples that held a `top` without its footprint, which macOS gives root alone.
+    unmeasured_top_samples: u32,
     exited: bool,
 }
 
@@ -155,6 +157,10 @@ impl Report {
                 };
                 tree[processes] = pid;
                 processes += 1;
+                let Some(record) = record else {
+                    self.unmeasured(&name);
+                    continue;
+                };
                 current = current.strict_add(record.ri_phys_footprint);
                 if self.helper(&name, parent == root, peak(&record)) {
                     collectors += 1;
@@ -167,10 +173,19 @@ impl Report {
         Ok(())
     }
 
+    /// Counts a helper macOS gives only root the footprint of. The recorder keeps one `top`,
+    /// which always runs as root, so any other is a part of the tree the sample missed.
+    fn unmeasured(&mut self, name: &[u8]) {
+        if name_text(name) == b"top" {
+            self.unmeasured_top_samples += 1;
+        } else {
+            self.failures += 1;
+        }
+    }
+
     /// Return whether this helper counts toward the desktop's recorder count.
     fn helper(&mut self, name: &[u8], direct: bool, bytes: u64) -> bool {
-        let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
-        match name {
+        match name_text(name) {
             b"collector" if !direct => {
                 self.nested_collector_samples += 1;
                 false
@@ -200,10 +215,16 @@ impl Report {
             "samples": self.samples,
             "sample_failures": self.failures,
             "skipped_samples": self.skipped,
+            "unmeasured_top_samples": self.unmeasured_top_samples,
             "period_ms": PERIOD.as_millis(),
             "coverage": "sampled only, short helpers and between-sample peaks may be missed"
         })
     }
+}
+
+/// The part of a kernel's process name before its padding.
+fn name_text(name: &[u8]) -> &[u8] {
+    name.split(|byte| *byte == 0).next().unwrap_or_default()
 }
 
 /// The lifetime maximum can lag the current charge.
@@ -233,8 +254,16 @@ fn list_children(parent: i32, children: &mut [i32; PROCESSES_MAX]) -> Option<&[i
     (count < PROCESSES_MAX).then(|| &children[..count])
 }
 
-fn child(pid: i32, parent: i32) -> io::Result<([u8; libc::MAXCOMLEN], libc::rusage_info_v4)> {
-    let record = usage(pid)?;
+/// The name of child `pid` of `parent` and its usage, none where macOS gives that to root alone.
+fn child(
+    pid: i32,
+    parent: i32,
+) -> io::Result<([u8; libc::MAXCOMLEN], Option<libc::rusage_info_v4>)> {
+    let record = match usage(pid) {
+        Ok(record) => Some(record),
+        Err(error) if error.raw_os_error() == Some(libc::EPERM) => None,
+        Err(error) => return Err(error),
+    };
     let mut info = MaybeUninit::<libc::proc_bsdshortinfo>::zeroed();
     let size = i32::try_from(size_of_val(&info)).map_err(io::Error::other)?;
     // SAFETY: the flavor and buffer size correspond to proc_bsdshortinfo.
