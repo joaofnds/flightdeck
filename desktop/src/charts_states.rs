@@ -78,10 +78,11 @@ impl StateRow {
         state.to_f32()
     }
 
-    /// Whether a span of readings shows the highest state it reached. The battery's states don't
-    /// rank, so its span shows the one its own reading puts it in.
-    pub(crate) const fn ranks(self) -> bool {
-        !matches!(self, Self::Battery)
+    /// Whether each reading is a verdict of macOS. Verdicts have no mean, so a span of them shows
+    /// the highest it reached. A speed and a power have one, and a span shows the state its mean
+    /// puts the row in, as the graph of that speed draws it.
+    pub(crate) const fn judged(self) -> bool {
+        matches!(self, Self::MemoryPressure | Self::HeatPressure)
     }
 
     /// The word and the color of the state of index `state`, none where nothing was read.

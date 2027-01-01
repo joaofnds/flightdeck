@@ -1060,6 +1060,43 @@ fn a_minute_of_states_shows_the_worst_state_its_seconds_reached() {
     assert_eq!(reach.peak.wall_second, MORNING + 1);
 }
 
+#[test]
+fn a_minute_of_states_shows_the_fans_at_their_mean_speed() {
+    // Goal: the fans are not called fast for twelve hours because of one second in every few
+    // minutes, while the graph of their speed draws them slow. Method: a minute at 1,200 rpm but
+    // for a second at 5,600, and one at 2,600 but for a second at 1,200, drawn by the minute.
+    let path = recording_path("files-day-fans-state");
+    let mut appender = appender_start(&Recording::open(&path).unwrap(), [1; 16]);
+    let mut second = Second::new();
+    for tick in 0..120 {
+        let speed = match tick {
+            30 => 5_600.0,
+            0..60 | 90 => 1_200.0,
+            _ => 2_600.0,
+        };
+        tick_at(&mut second, MORNING + tick, tick);
+        second.machine.push(files_value("fan_rpm", 0, speed));
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+    let end = MORNING + 120;
+    let day = end - 86_400..end;
+    let mut points = Points::new(&page_lines(&shipped().graphs, Shown::Every));
+    Reader::new()
+        .read(&path, day.clone(), PLOT_PIXELS, &mut points)
+        .unwrap();
+
+    let panel = chart(&points, day, "board-states");
+
+    let fans = panel.lines.iter().find(|line| line.name == "Fans").unwrap();
+    let words = fans.values[1_438..].iter().map(|state| {
+        let (word, _) = crate::charts::states::StateRow::Fans.shown(*state)?;
+        Some(word)
+    });
+    assert_eq!(words.collect::<Vec<_>>(), [Some("Slow"), Some("Fast")]);
+}
+
 /// The name of tick `tick` of the run whose identity's bytes are all `run`, read at `second`
 /// seconds past `MORNING`.
 fn place(run: u8, tick: u64, second: u64) -> Peak {

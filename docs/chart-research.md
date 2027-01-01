@@ -852,8 +852,10 @@ things follow, the last two by inference:
    - A graph of states fills a row for each thing that is in one state at a time, such as the memory
      pressure, from where it entered the state to where it left it, with the state's name inside.
      The state each row spends most of its time in is dark, so the others stand out. A missed second
-     stays empty. Of a span of seconds a row shows the highest state reached, as in the glossary's
-     Point, but the battery's states don't rank, so its row shows the span's own reading.
+     stays empty. Of a span of seconds a row of macOS's verdicts shows the highest it gave, as in
+     the glossary's Point, since a verdict has no mean. The fans and the battery show the state the
+     span's mean is in. The fans showed their highest at first, and over twelve hours, whose cells
+     are minutes, one fast second in each made them fast for eleven, while the page said 80 minutes.
    - Every core has a row of cells, one for each span the chart's plot has room for, which go from
      green over yellow to red as the core was busier in it. Cells told apart by brightness alone
      said less to the owner, who asked for these back on 2026-12-27 ("those convey the information

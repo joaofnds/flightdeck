@@ -382,7 +382,7 @@ fn states_cells<O: Observations + ?Sized>(
     for (row, line) in rows.iter().zip(&mut panel.lines) {
         let state = |value: Option<f32>| value.and_then(|value| row.state(value));
         timeline_cells_fill(line, &cells, |line, index| {
-            if row.ranks() {
+            if row.judged() {
                 return timeline_cells_state(line, index, state);
             }
             (state(line.values[index]), None)
@@ -475,7 +475,7 @@ fn timeline_cells_place(
     Ok(())
 }
 
-/// A state has no mean, so show the worst state the stretch reached. Name its reading only
+/// A verdict has no mean, so show the worst state the stretch reached. Name its reading only
 /// where it differs from what the point itself read.
 fn timeline_cells_state(
     line: &Line,

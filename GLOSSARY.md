@@ -160,4 +160,5 @@ span. The older readings of a chart that reaches back more than sixteen minutes 
 seconds apart, and each covers its ten seconds. Each is the mean over the seconds of its ten
 that the recording holds, and the highest reading of the ten is kept beside it, for the whole Mac
 and for each App, so a peak stays findable as it ages. A chart of states fills each second a
-reading covers, and the cell of an older reading shows the highest state of its ten seconds.
+reading covers. The cell of an older reading shows the highest state macOS gave in its ten seconds,
+and for the fans and the battery the state their mean is in.
