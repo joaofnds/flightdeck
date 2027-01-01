@@ -94,6 +94,28 @@ fn a_reading_of_the_whole_mac_beside_an_app_says_how_much_of_it_was_the_app_s() 
 }
 
 #[test]
+fn memory_that_grew_by_less_than_an_app_s_is_not_given_as_that_app_s() {
+    // Goal: an App whose memory grew while others gave theirs back is not said to have grown by
+    // what was left of it.
+    // Method: an App up by 9 GB while the Mac's memory goes up by 6.
+    let mut made = rested(0..DAY);
+    made.whole(|hour| &mut hour.memory_all, 0..DAY, 32.0);
+    made.whole(|hour| &mut hour.memory, 0..DAY, 10.0);
+    made.whole(|hour| &mut hour.memory, 400..420, 16.0);
+    made.app(Did::Memory, "Builder", 0..DAY, 1.0);
+    made.app(Did::Memory, "Builder", 400..420, 10.0);
+
+    let repeats = Found::of(&made.week()).within(minutes(0..DAY));
+
+    let grew = &of(&repeats, Kind::Memory).times[0];
+    assert_eq!(grew.ahead[0].did, "up by 9.0 GB");
+    assert_eq!(
+        grew.said_beside_leader(),
+        "Up by 9.0 GB as the Mac's grew by 6.0 GB, to 16 of 32 GB"
+    );
+}
+
+#[test]
 fn a_stretch_of_time_counts_the_same_over_a_day_as_over_a_week() {
     // Goal: no window gives another count than a longer one for what both hold. Method: a week in
     // which the disk is busy every three hours, and the last day of it both ways.

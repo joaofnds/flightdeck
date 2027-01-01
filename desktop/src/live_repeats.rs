@@ -392,10 +392,16 @@ fn memory_times(week: &Week) -> Vec<Time> {
         });
         let mut grew: Vec<_> = grew.filter(|(_, grew)| *grew >= 0.1).collect();
         grew.sort_by(|(_, left), (_, right)| right.total_cmp(left));
-        let own = grew.first().map(|(_, own)| *own);
-        let led =
-            own.and_then(|own| part_reading((own, high.value - low.value), Format::Gigabytes));
-        let led = led.map(|own| format!("Up by {own} of the Mac's {growth}, to {of}"));
+        let led = grew.first().and_then(|(_, own)| {
+            let did = Format::Gigabytes.reading(Some(*own));
+            // An App grows by more than the Mac's memory does where others give theirs back.
+            let of_the_mac = if *own < high.value - low.value {
+                format!("of the Mac's {growth}")
+            } else {
+                format!("as the Mac's grew by {growth}")
+            };
+            (did != growth).then(|| format!("Up by {did} {of_the_mac}, to {of}"))
+        });
         let ahead = grew.into_iter().take(AHEAD_MAX).map(|(app, grew)| Ahead {
             app,
             did: format!("up by {}", Format::Gigabytes.reading(Some(grew))),
