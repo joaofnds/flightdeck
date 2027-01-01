@@ -213,7 +213,8 @@ mod tests {
         // more of the Mac for a file the next start has written again.
         // Method: have a shell start `recording_build` on two minutes at a share of a core so
         // small that its first rest lasts at least twenty seconds, and exit at once, and wait ten
-        // seconds at most until no process named for the test's directory is left.
+        // seconds at most until no process named for the test's directory is left. The builder
+        // gives up with a broken pipe, which tells it from one that refused to start.
         let scratch = Scratch::new("orphan-builder");
         let unused =
             ChildBuild::new(Path::new("/usr/bin/false"), BUILD, CPU_PPM_WHOLE, DEADLINE).unwrap();
@@ -222,6 +223,7 @@ mod tests {
         // 10:59:30, the last second of the hour.
         let newest = START + 90;
         let report = std::fs::File::create(scratch.path.join("report")).unwrap();
+        let errors = std::fs::File::create(scratch.path.join("errors")).unwrap();
         let mut shell = Command::new("/bin/sh");
         shell
             .args(["-c", "\"$@\" &", "sh"])
@@ -232,7 +234,8 @@ mod tests {
             .args(["--build", &format!("{BUILD:016x}")])
             .args(["--inputs-past-bound", "0", "--output"])
             .arg(scratch.path.join("built"))
-            .stdout(report);
+            .stdout(report)
+            .stderr(errors);
         for minute in day_files(&scratch.path, "minute") {
             shell.arg("--input").arg(minute);
         }
@@ -242,8 +245,9 @@ mod tests {
 
         assert!(started.success());
         assert!(ended);
-        let reported = std::fs::read_to_string(scratch.path.join("report")).unwrap();
-        assert_eq!(reported, "");
+        let printed = |name| std::fs::read_to_string(scratch.path.join(name)).unwrap();
+        assert_eq!(printed("report"), "");
+        assert_eq!(printed("errors"), "recording_build: broken pipe\n");
     }
 
     #[test]
