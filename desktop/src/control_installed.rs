@@ -82,11 +82,28 @@ fn report_listed(identifier: &str) -> Result<Vec<Value>, String> {
     Ok(entries.collect())
 }
 
-/// The process of each running copy of the app.
+/// The process of each running copy of the app. macOS lists an app for a moment after its process
+/// ended, as after a crash, which is no running copy.
 fn report_running(identifier: &str) -> Vec<i32> {
     let identifier = NSString::from_str(identifier);
     let running = NSRunningApplication::runningApplicationsWithBundleIdentifier(&identifier);
-    running.iter().map(|app| app.processIdentifier()).collect()
+    let listed = running.iter().map(|app| app.processIdentifier());
+    listed
+        .filter(|pid| report_running_executable(*pid).is_some())
+        .collect()
+}
+
+/// The executable the process `pid` runs, which macOS gives of none that has ended.
+fn report_running_executable(pid: i32) -> Option<PathBuf> {
+    let mut path = [0_u8; PATH_BYTES_MAX];
+    let size = u32::try_from(PATH_BYTES_MAX).ok()?;
+    // SAFETY: the call writes at most `size` bytes of `path`.
+    let length = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), size) };
+    let written = path.get(..usize::try_from(length).ok()?)?;
+    if written.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(std::str::from_utf8(written).ok()?))
 }
 
 /// Each running copy of the app, with the bundle it runs from and its windows on the screen.
@@ -106,16 +123,11 @@ fn report_apps(running: &[i32]) -> Result<Vec<Value>, String> {
 /// The bundle that holds the executable the process `pid` runs. None where the file is gone, as
 /// after an upgrade that did not restart the app, whose version the new bundle would misstate.
 fn report_apps_bundle(pid: i32) -> Option<PathBuf> {
-    let mut path = [0_u8; PATH_BYTES_MAX];
-    let size = u32::try_from(PATH_BYTES_MAX).ok()?;
-    // SAFETY: the call writes at most `size` bytes of `path`.
-    let length = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), size) };
-    let written = path.get(..usize::try_from(length).ok()?)?;
-    let executable = Path::new(std::str::from_utf8(written).ok()?);
+    let executable = report_running_executable(pid)?;
     if !executable.exists() {
         return None;
     }
-    collector::helpers::bundle_contents(executable)?
+    collector::helpers::bundle_contents(&executable)?
         .parent()
         .map(Path::to_owned)
 }
