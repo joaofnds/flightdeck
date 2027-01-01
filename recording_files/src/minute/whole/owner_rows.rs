@@ -8,11 +8,17 @@ use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::minute::ids::Column;
 use crate::minute::rows::{RowKind, RowsPlaced, seconds_of};
 use crate::minute::status::RowStatus;
-use crate::minute::{DETAIL_PREFETCH_BYTES_MAX, MinuteFile, read_together};
+use crate::minute::{DETAIL_PREFETCH_BYTES_MAX, MinuteFile, PROCESS_FIELDS, read_together};
 use crate::read_at::ReadAt;
 use crate::second::{Attribution, COALITION_READINGS, PROCESS_READINGS, Usage};
 use crate::summary::Measure;
 use crate::{ReadError, Refusal};
+
+/// Bytes a minute takes to decode beside its processes and their rows, about.
+const MINUTE_BYTES: usize = 1_024 * 1_024;
+/// Bytes a process of a minute takes beside its rows, about: its entry, its seconds and the owner
+/// it counts for. The questions of the app took 68 to 130 in a day of builds.
+const PROCESS_BYTES: usize = 130;
 
 /// Readings of a process and of a coalition, a bit for each.
 #[derive(Clone, Copy, Default)]
@@ -249,6 +255,26 @@ fn withheld<const READINGS: usize>(
 }
 
 impl MinuteFile {
+    /// About how many bytes the processes of the file last reread take to decode, and their rows
+    /// with the readings `wanted` of each.
+    pub(crate) fn owner_rows_bytes(&self, wanted: RowReadings) -> usize {
+        let (mut processes, mut rows) = (0, 0);
+        for entry in self.columns.entries() {
+            let values = usize_from_u32(entry.value_count);
+            match self.column_of(entry.id) {
+                Some(Column::Processes) => processes = values.div_ceil(PROCESS_FIELDS),
+                // A column holds a value for each row that has the reading.
+                Some(Column::RowValues(RowKind::Process, _)) => rows = rows.max(values),
+                _ => {}
+            }
+        }
+        let readings = usize_from_u32(wanted.processes.count_ones());
+        let row_bytes = size_of::<RowStatus>().strict_add(readings.strict_mul(size_of::<i64>()));
+        MINUTE_BYTES
+            .strict_add(processes.strict_mul(PROCESS_BYTES))
+            .strict_add(rows.strict_mul(row_bytes))
+    }
+
     /// Adds to `file`, whose seconds `decode_machine` read, the file's programs, processes and
     /// coalitions, and what started each process where `starters` asks for it.
     pub(crate) fn decode_owners(

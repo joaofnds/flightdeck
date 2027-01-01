@@ -198,7 +198,7 @@ The desktop now stays within its limit through a tour of every page at every ran
 | Five days of the highest seconds, every page | 319 MiB | 416 MiB |
 | 15 minutes again | 333 MiB | 416 MiB |
 
-Two things outside the tour still pass the limit. Editing a page that shows a day by its highest seconds peaked at 459 MiB on `3ce78ad1`, since each page being edited reads graphs no saved summary answers and decodes the whole day for them. On `151f2594` a random walk that changed the range every few seconds, by the highest seconds of one to three days, peaked at 503 MiB. Decoding takes up to five threads at 16 to 20 MiB each, and fewer threads would lengthen those reads, which take seconds as it is.
+Two things outside the tour still pass the limit. Editing a page that shows a day by its highest seconds reads graphs no saved summary answers, so it decodes the whole day for them. On 2027-01-01 it peaked at 414 MiB over the app's own recording, and at 454 MiB over one opened from the files another Flightdeck was still writing, which the app reads again every second. On `151f2594` a random walk that changed the range every few seconds, by the highest seconds of one to three days, peaked at 503 MiB. The threads that decode a day's rows share 80 MiB, and a smaller share would lengthen those reads, which take a second or two as it is.
 
 The same tour peaked at 1,010 MiB on `bf63d675`, at 515 MiB on `97788fed` and at 445 MiB on `3af721c3`. In a run of its own, `a9e40277` held 283 MiB at 15 minutes, 319 MiB after every page of a day and 301 MiB 40 seconds after it left that day, since a page keeps the files of a range it left for 30 seconds. Twelve seconds after its window closed it held 89 MiB. Keep the desktop check open.
 

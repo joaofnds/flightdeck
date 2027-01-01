@@ -9,7 +9,7 @@ use std::ops::Range;
 use super::members::{GroupMembers, Observed};
 use super::rows::RowKind;
 use super::status::RowStatus;
-use super::{EVENT_FIELDS, EXIT_WITH_EVIDENCE, SPANS};
+use super::{EVENT_FIELDS, EXIT_WITH_EVIDENCE, PROCESS_FIELDS, SPANS};
 use crate::Refusal;
 use crate::apps::KeyKind;
 use crate::bounds::{
@@ -28,9 +28,6 @@ use crate::summary::{AppSecond, MEASURES, MEASURES_LATER};
 use crate::varint::Cursor;
 
 pub const OLDER_MAGIC: [u8; 8] = *b"FDMINUT4";
-
-/// The values of a process in the process table: pid, unique id, pid version, start and program.
-const PROCESS_FIELDS: usize = 5;
 
 /// The ids of the columns only the older files hold.
 pub mod ids {

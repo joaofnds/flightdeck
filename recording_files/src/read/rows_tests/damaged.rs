@@ -1,7 +1,8 @@
 //! Questions asked of minute files no writer makes.
 use std::sync::Arc;
 
-use super::super::decoder::FileDecoder;
+use super::super::decode_budget::DecodeBudget;
+use super::super::decoder::{FileDecoder, MinuteRows};
 use super::super::question::Asked;
 use super::super::{By, Question};
 use crate::level::Level;
@@ -15,6 +16,8 @@ use crate::summary::MEASURES_ALL;
 use crate::test_files::{columns_of, columns_written};
 
 const CASES: u64 = 400;
+/// Less than any minute takes, so each takes all of it.
+const BUDGET: usize = 1;
 
 #[test]
 fn a_question_survives_any_minute_file() {
@@ -38,7 +41,7 @@ fn a_question_survives_any_minute_file() {
         let measures: Vec<usize> = (0..MEASURES_ALL).collect();
         Arc::new(Question::new(by, &measures))
     });
-    let mut decoder = FileDecoder::new();
+    let (mut decoder, budget) = (FileDecoder::new(), DecodeBudget::new(BUDGET));
     let mut read = 0;
 
     for (case, bytes) in (0_u64..).zip(files) {
@@ -51,7 +54,8 @@ fn a_question_survives_any_minute_file() {
                 questions: &questions,
             };
             let name = name_of(&minute);
-            let rows = decoder.read_rows_spans(bytes, &name, asked, Level::TenSeconds);
+            let asked = (&name, asked, Level::TenSeconds);
+            let rows = decoder.read_rows_spans(bytes, asked, &budget);
             read += usize::from(rows.is_ok());
         });
     }
@@ -69,7 +73,7 @@ fn a_minute_that_never_ran_a_process_answers_for_it_without_its_rows() {
     let (ran, never_ran) = (1, 2);
     let values =
         |column: Option<Column>| matches!(column, Some(Column::RowValues(RowKind::Process, _)));
-    let processes = |column: Option<Column>| column == Some(Column::Processes);
+    let owners_read = |bytes: &[u8], pid| owners_of(&read_by(&mut FileDecoder::new(), bytes, pid));
 
     assert_eq!(owners_read(&damaged_where(&minute, values), ran), None);
     assert_eq!(
@@ -80,6 +84,25 @@ fn a_minute_that_never_ran_a_process_answers_for_it_without_its_rows() {
         owners_read(&damaged_where(&minute, processes), never_ran),
         None
     );
+}
+
+#[test]
+fn a_minute_that_cannot_say_who_ran_answers_with_nothing_of_the_minute_before() {
+    // Goal: a damaged minute among good ones is a loss, and never the last one's readings again.
+    // Method: read a minute and then one whose list of processes is damaged through one decoder,
+    // as a read takes a recording's minutes.
+    let minute = minute_file();
+    let mut decoder = FileDecoder::new();
+    let ran = 1;
+    assert!(owners_of(&read_by(&mut decoder, &minute, ran)).is_some());
+
+    let read = read_by(&mut decoder, &damaged_where(&minute, processes), ran);
+
+    assert_eq!(owners_of(&read), None);
+}
+
+fn processes(column: Option<Column>) -> bool {
+    column == Some(Column::Processes)
 }
 
 /// `minute` with a byte past the end of each column `wanted` takes.
@@ -93,9 +116,8 @@ fn damaged_where(minute: &[u8], wanted: impl Fn(Option<Column>) -> bool) -> Vec<
     columns_written(&columns, MINUTE_MAGIC).unwrap()
 }
 
-/// How many owners the minute file `bytes` names for the CPU time of pid `pid`, none where it
-/// refuses to say.
-fn owners_read(bytes: &[u8], pid: i32) -> Option<usize> {
+/// What `decoder` reads of the CPU time of pid `pid` in the minute file `bytes`.
+fn read_by(decoder: &mut FileDecoder, bytes: &[u8], pid: i32) -> MinuteRows {
     let cpu = 0;
     let questions = [Arc::new(Question::new(By::Process, &[cpu]).of_process(pid))];
     let asked = Asked {
@@ -103,8 +125,13 @@ fn owners_read(bytes: &[u8], pid: i32) -> Option<usize> {
         questions: &questions,
     };
     let name = name_of(&MinuteFile::read(bytes).unwrap());
-    let read = FileDecoder::new().read_rows_spans(bytes, &name, asked, Level::Minute);
-    let read = read.unwrap_or_else(|error| panic!("{error:?}"));
+    let asked = (&name, asked, Level::Minute);
+    let read = decoder.read_rows_spans(bytes, asked, &DecodeBudget::new(BUDGET));
+    read.unwrap_or_else(|error| panic!("{error:?}"))
+}
+
+/// How many owners `read` names, none where the minute refused to say.
+fn owners_of(read: &MinuteRows) -> Option<usize> {
     read.questions[0].rankings[0].as_ref()?;
     Some(read.questions[0].keys.len())
 }

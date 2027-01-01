@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use super::Points;
 use super::apps::{FileOwners, MinuteNames, UnnamedOwners, owners_kept, row_totals};
+use super::decode_budget::DecodeBudget;
 use super::open_cache::{OpenDecoded, POINT_BYTES_MAX, allocated, charge};
 use super::question::{Asked, Question, Ranking};
 use super::room::Room;
@@ -19,6 +20,11 @@ use crate::names::FileName;
 use crate::open_file::DecodedFile;
 use crate::period::{Period, PeriodFile};
 use crate::summary::AppSummary;
+
+/// Bytes of rows past which a thread lets go of the buffers it decoded them in, since what it keeps
+/// until its next minute counts against no budget. Most minutes take less, and a read of a day that
+/// took new buffers for each of them was about a fifth slower.
+const ROWS_BYTES_KEPT: usize = 6 * 1_024 * 1_024;
 
 /// The buffers one file decodes through: a minute file's prefix, header and columns, the seconds
 /// and rows of a minute file, the header of an open file, and an hour and a day file's columns.
@@ -163,6 +169,9 @@ impl FileDecoder {
         if asked.unsaved().next().is_none() {
             return Ok(());
         }
+        // Naming the owners takes about the room of the rows, so each thread of a read would hold
+        // both at once if the last minute's rows kept theirs.
+        self.rows = OwnerRows::default();
         let owners = self.rows_decode(file, asked)?;
         let (tables, rows) = (&self.decoded.tables, &self.rows);
         let grouping = self.grouping.get_or_insert_with(AppGrouping::new);
@@ -185,16 +194,39 @@ impl FileDecoder {
     }
 
     /// What the rows of the minute file `file`, named `name`, answer of `asked` over each span of
-    /// `level`, where the retention period keeps every tick of the file.
+    /// `level`, where the retention period keeps every tick of the file. Decodes them in bytes it
+    /// takes from `budget`.
     pub(super) fn read_rows_spans(
         &mut self,
         file: &(impl ReadAt + ?Sized),
-        name: &FileName,
-        asked: Asked<'_>,
-        level: Level,
+        (name, asked, level): (&FileName, Asked<'_>, Level),
+        budget: &DecodeBudget,
     ) -> Result<MinuteRows, ReadError> {
         self.minute.reread(file)?;
         name.minute_check(self.minute.header())?;
+        let bytes = self.minute.owner_rows_bytes(rows_wanted(asked));
+        let taken = budget.take(bytes, || self.rows_release());
+        let read = self.read_rows_spans_decode(file, asked, level);
+        if bytes > ROWS_BYTES_KEPT {
+            self.rows_release();
+        }
+        drop(taken);
+        read
+    }
+
+    /// Lets go of what the rows of the last minute were decoded in.
+    fn rows_release(&mut self) {
+        self.decoded = DecodedFile::for_readings();
+        self.grouping = None;
+        self.rows = OwnerRows::default();
+    }
+
+    fn read_rows_spans_decode(
+        &mut self,
+        file: &(impl ReadAt + ?Sized),
+        asked: Asked<'_>,
+        level: Level,
+    ) -> Result<MinuteRows, ReadError> {
         self.minute.decode_machine(file, &mut self.decoded, &[])?;
         let owners = self.rows_decode(file, asked)?;
         let (tables, rows) = (&self.decoded.tables, &self.rows);
@@ -236,9 +268,7 @@ impl FileDecoder {
         file: &(impl ReadAt + ?Sized),
         asked: Asked<'_>,
     ) -> Result<Vec<UnnamedOwners>, ReadError> {
-        // Naming the owners takes about the room of the rows, so each thread of a read would hold
-        // both at once if the last minute's rows kept theirs.
-        self.rows = OwnerRows::default();
+        self.rows.clear();
         let starters = asked.unsaved().any(|question| question.asks_starters());
         let named = match (self.minute).decode_owners(file, &mut self.decoded, starters) {
             Ok(()) => true,
@@ -255,8 +285,7 @@ impl FileDecoder {
             return Ok(owners);
         }
 
-        let measures = asked.unsaved().flat_map(Question::rankings);
-        let wanted = RowReadings::of(measures.map(Ranking::measured));
+        let wanted = rows_wanted(asked);
         if !owners.iter().any(UnnamedOwners::counts_anyone) {
             // Most minutes of a long range never ran the one process a graph follows.
             self.rows.hold_nobody(wanted);
@@ -268,6 +297,12 @@ impl FileDecoder {
             Err(error) => Err(error),
         }
     }
+}
+
+/// The readings of the rows that answer the questions of `asked` the files keep no sums for.
+fn rows_wanted(asked: Asked<'_>) -> RowReadings {
+    let rankings = asked.unsaved().flat_map(Question::rankings);
+    RowReadings::of(rankings.map(Ranking::measured))
 }
 
 /// What the rows of one minute answer.

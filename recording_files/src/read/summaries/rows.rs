@@ -10,6 +10,7 @@ use super::{Asked, DayListing, FileDecoder, FileOwners, Plan, Reader, Summarized
 use crate::ReadError;
 use crate::names::FileName;
 use crate::read::apps::row_owners_bytes;
+use crate::read::decode_budget::DecodeBudget;
 use crate::read::open_cache::{SharedBudget, charge};
 use crate::read::question::Question;
 use crate::read::{MINUTE_SECONDS, minute_seconds};
@@ -17,16 +18,11 @@ use crate::read::{MINUTE_SECONDS, minute_seconds};
 mod file_rows;
 use file_rows::FileRows;
 
-/// The threads a read adds up the rows of its minutes on at most. A minute of builds names over a
-/// hundred thousand processes, which take each thread about 20 MB, and the app may hold 416 MiB
-/// (docs/implementation-plan.md, Desktop memory). On an 18-core Mac, with every page opened first,
-/// the app peaked at 403 to 422 MiB while six threads read a day of builds, and at 393 to 402
-/// while five did, in 3.6 s.
-const ROWS_THREADS_MAX: usize = 5;
-/// The threads of a read about one process alone, whose minutes name few owners. Following a
-/// process over the same day took 1.3 to 2.1 s on five threads and 0.8 to 1.5 s on eight, where the
-/// app peaked at 389 to 393 MiB. Twelve were little faster, and once peaked at 423.
-const ONE_PROCESS_THREADS_MAX: usize = 8;
+/// Bytes the threads of a read decode the rows of its minutes in at most, together, since the app
+/// may hold 416 MiB (docs/implementation-plan.md, Desktop memory). A minute of builds names over a
+/// hundred thousand processes and takes about 20 MB, where most take 3 to 5, so every thread a
+/// read has decodes the quiet minutes and only a few decode builds side by side.
+const DECODE_BYTES_MAX: usize = 80 * 1_024 * 1_024;
 
 /// A minute file whose rows count for file `file` of those a pass answers.
 struct RowMinute {
@@ -125,25 +121,18 @@ impl Reader {
         if minutes.is_empty() {
             return Ok(true);
         }
-        let one_process =
-            (answers.iter().flat_map(FileRows::questions)).all(|question| question.pid().is_some());
-        let threads_max = if one_process {
-            ONE_PROCESS_THREADS_MAX
-        } else {
-            ROWS_THREADS_MAX
-        };
-        let threads = self.decode_threads.min(threads_max);
-
         let pass = RowPass {
             listing,
             files,
             answers: answers.into_iter().map(Mutex::new).collect(),
+            decoding: DecodeBudget::new(DECODE_BYTES_MAX),
             kept: SharedBudget::new(*left),
             adding: SharedBudget::new(self.row_bytes_max),
             stopped: AtomicBool::new(false),
             opened: AtomicU64::new(0),
         };
-        let read = self.files_decoded((minutes.len(), threads), |decoder, index| {
+        let parts = (minutes.len(), self.decode_threads);
+        let read = self.files_decoded(parts, |decoder, index| {
             pass.minute_read(decoder, &minutes[index])
         });
         self.files_read = (self.files_read).strict_add(pass.opened.load(Ordering::Relaxed));
@@ -245,6 +234,8 @@ struct RowPass<'a> {
     listing: &'a DayListing<'a>,
     files: &'a [SummarizedFile],
     answers: Vec<Mutex<FileRows>>,
+    /// Bounds the rows the threads decode.
+    decoding: DecodeBudget,
     /// Bounds the answers the read keeps.
     kept: SharedBudget,
     /// Bounds the answers whose minutes are not all in, which take several times the memory.
@@ -289,7 +280,11 @@ impl RowPass<'_> {
         let read = listed.then(|| {
             let opened = self.listing.opened(&minute.name)?;
             self.opened.fetch_add(1, Ordering::Relaxed);
-            decoder.read_rows_spans(&opened, &minute.name, asked, file.spans.level)
+            decoder.read_rows_spans(
+                &opened,
+                (&minute.name, asked, file.spans.level),
+                &self.decoding,
+            )
         });
         let rows = match read.unwrap_or(Err(ReadError::Refused)) {
             Ok(rows) => Some(rows),

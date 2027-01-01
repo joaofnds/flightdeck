@@ -2,16 +2,18 @@
 //! once the file has left the cache.
 use std::cell::Cell;
 use std::path::Path;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use model::programs::Program;
 
 use super::apps_tests::{MORNING, Ran, record_programs};
+use super::decode_budget::DecodeBudget;
 use super::decoder::FileDecoder;
 use super::gaps_tests::minute_file_of;
 use super::plan::Plan;
+use super::question::Asked;
 use super::summaries::Spans;
-use super::{Line, Points};
+use super::{By, Line, Points, Question};
 use crate::apps::KeyKind;
 use crate::bounds::FIRST_READ_BYTES;
 use crate::directory::tests::Scratch;
@@ -112,6 +114,33 @@ fn a_ten_second_read_takes_what_it_draws_in_one_read() {
         .unwrap();
 
     assert_eq!(source.reads.get(), 2);
+}
+
+#[test]
+fn a_thread_keeps_what_a_quiet_minute_took_and_lets_go_of_what_a_build_took() {
+    // Goal: a thread between two minutes, which has no part of its read's budget, holds only what
+    // most minutes take, and does not pay for new memory at each of them.
+    // Method: read the rows of a minute of many Apps through one decoder, first for the one
+    // reading resident memory takes and then for every measure, which takes several times the
+    // bytes, and look for the processes it decoded.
+    let scratch = Scratch::new("read-decoder-release");
+    let (bytes, name) = minute_of_many_apps(&scratch);
+    let budget = DecodeBudget::new(usize::MAX);
+    let mut decoder = FileDecoder::new();
+    let mut processes_kept = |measures: &[usize]| {
+        let questions = [Arc::new(Question::new(By::Process, measures))];
+        let asked = Asked {
+            lines: &[],
+            questions: &questions,
+        };
+        let asked = (&name, asked, Level::Minute);
+        decoder.read_rows_spans(&bytes[..], asked, &budget).unwrap();
+        decoder.decoded.tables.processes.len()
+    };
+
+    assert_eq!(processes_kept(&[OVERVIEW_MEASURES[1]]), PROGRAMS);
+    let every_measure: Vec<usize> = (0..MEASURES.len()).collect();
+    assert_eq!(processes_kept(&every_measure), 0);
 }
 
 /// The measures the Overview charts by App: CPU, resident memory, disk and power.

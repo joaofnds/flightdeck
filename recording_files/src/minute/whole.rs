@@ -11,7 +11,7 @@ use super::machine::machine_read;
 use super::processes::table_read;
 use super::rows::{RowKind, seconds_of};
 use super::status::RowStatus;
-use super::{Format, NETWORK_FIELDS, SPANS, minute_offset, older};
+use super::{Format, NETWORK_FIELDS, PROCESS_FIELDS, SPANS, minute_offset, older};
 use crate::bounds::{
     COALITION_ROWS_MAX, EVENTS_MAX, LABEL_TEXT_BYTES_MAX, LABELS_MAX,
     MACHINE_VALUES_PER_SECOND_MAX, NAME_BYTES_MAX, PROCESS_ROWS_MAX, SECOND_EVENTS_MAX,
@@ -284,7 +284,7 @@ impl MinuteFile {
                 &mut tables.processes,
             )?);
         }
-        let count = self.table_rows(ids::PROCESSES, 5, PROCESS_ROWS_MAX)?;
+        let count = self.table_rows(ids::PROCESSES, PROCESS_FIELDS, PROCESS_ROWS_MAX)?;
         let mut codes = self.codes(source, ids::PROCESSES)?;
         table_read(&mut codes, count, programs, &mut tables.processes)?;
         Ok(codes.end()?)

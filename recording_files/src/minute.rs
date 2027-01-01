@@ -61,6 +61,8 @@ impl Format {
 /// The values of an event in an older minute's event column: second, number, process, kind,
 /// coalition and how it was noticed.
 pub const EVENT_FIELDS: usize = 6;
+/// The values of a process in the process table: pid, unique id, pid version, start and program.
+const PROCESS_FIELDS: usize = 5;
 /// The gap to a process row, six byte counts and a partial flag.
 const NETWORK_FIELDS: usize = 8;
 const _: () = {

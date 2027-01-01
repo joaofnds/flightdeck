@@ -2,7 +2,7 @@
 //! Flightdeck 0.8.17 sealed.
 use std::collections::BTreeMap;
 
-use super::{OwnerRows, ReadingRows, Row, RowReadings};
+use super::{MINUTE_BYTES, OwnerRows, PROCESS_BYTES, ReadingRows, Row, RowReadings};
 use crate::minute::ids::Column;
 use crate::minute::{MinuteFile, OLDER_MAGIC, RowKind};
 use crate::open_file::DecodedFile;
@@ -113,6 +113,30 @@ fn a_sum_counts_the_rows_that_hold_every_reading_of_a_measure() {
             if !measure.coalition_readings.is_empty() {
                 sums_match((&rows.coalitions, &coalitions), owners.1, of_coalition);
             }
+        }
+    }
+}
+
+#[test]
+fn a_minute_s_rows_are_weighed_by_its_processes_and_the_readings_asked() {
+    // Goal: a read knows what a minute takes to decode before it decodes it, in a file of either
+    // version, so that threads decoding side by side keep to their budget.
+    // Method: weigh files for a question of one reading and of every one, and compare each weight
+    // with the processes, statuses and values the rows then hold.
+    for bytes in [minute_file(), EVERY_ITEM_OLDER.to_vec()] {
+        for readings in [1, PROCESS_READINGS] {
+            let wanted = RowReadings {
+                processes: (1 << readings) - 1,
+                coalitions: 0,
+            };
+            let (rows, owners) = asked_rows(&bytes, wanted).unwrap();
+            let values: usize = rows.processes.values.iter().map(Vec::len).sum();
+            let eights = values + rows.processes.placed.statuses.len();
+            let held = MINUTE_BYTES + owners.0 * PROCESS_BYTES + eights * 8;
+
+            let weighed = (MinuteFile::read(&bytes[..]).unwrap()).owner_rows_bytes(wanted);
+
+            assert!(weighed.abs_diff(held) <= (held - MINUTE_BYTES) / 10);
         }
     }
 }

@@ -28,6 +28,7 @@ use crate::retention::{Clock, RetentionPeriod, stamp_of};
 mod apps;
 mod between;
 mod biggest;
+mod decode_budget;
 mod decoder;
 mod evidence;
 pub use between::Newest;
