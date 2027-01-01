@@ -603,7 +603,10 @@ async fn respond_executed(
         })
         .ok()?
     };
-    redraw(dashboard, cx).await?;
+    if redraw(dashboard, cx).await.is_none() {
+        // The command closed the window, as Command-W does, so there is no frame to wait for.
+        return Some(answer(result));
+    }
     if let (Ok(_), Some(visibility)) = (&result, reported_visibility(words))
         && let Err(error) = visibility_reported(dashboard, cx, visibility).await?
     {

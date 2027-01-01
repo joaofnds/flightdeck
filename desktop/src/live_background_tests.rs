@@ -218,6 +218,26 @@ fn close_closes_the_window_and_the_app_goes_on_answering(cx: &mut TestAppContext
 
 #[cfg(feature = "automation")]
 #[gpui::test]
+fn a_key_that_closes_the_window_answers_as_any_other_key(cx: &mut TestAppContext) {
+    // Goal: Command-W sent by command closes the window and answers that it was taken, since a
+    // driver told it failed would send it again to a window that is gone.
+    // Method: launch a window that takes commands, send the key, count the windows, and read its
+    // answer.
+    let mut harness = BackgroundHarness::setup(cx);
+    let commands = harness.launch_controlled();
+
+    let pressed = harness.command(&commands, "key cmd-w");
+
+    assert_eq!(harness.window_count(), 0);
+    assert_eq!(
+        pressed,
+        serde_json::json!({"ok": true, "result": {"handled": true}})
+    );
+    harness.teardown();
+}
+
+#[cfg(feature = "automation")]
+#[gpui::test]
 fn quit_and_help_answer_while_the_window_is_closed(cx: &mut TestAppContext) {
     // Goal: an app with no window still takes the two commands that need none, so a driver can
     // end the app it closed and read what the app answers to.
