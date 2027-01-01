@@ -27,6 +27,9 @@ use crate::agent::launchctl::Launchctl;
 use crate::agent::{Label, Launchd, account_home};
 use crate::bundle::{BUILD_IDENTIFIER, RELEASE_IDENTIFIER};
 
+#[path = "control_installed_listed.rs"]
+mod listed;
+
 /// The longest path macOS gives for a process, `PROC_PIDPATHINFO_MAXSIZE`.
 const PATH_BYTES_MAX: usize = 4096;
 
@@ -60,8 +63,23 @@ fn report(identifier: &str) -> Result<Value, String> {
         "identifier": identifier,
         "launchd_holds": held,
         "apps": report_apps(identifier)?,
+        "listed": report_listed(identifier)?,
         "recording": recording,
     }))
+}
+
+/// Each entry Launch Services keeps of the app, which is one for an app that runs and none for
+/// one that does not.
+fn report_listed(identifier: &str) -> Result<Vec<Value>, String> {
+    let listed = listed::listed(identifier)?;
+    let entries = listed.iter().map(|entry| {
+        json!({
+            "pid": entry.pid,
+            "ready": entry.ready,
+            "exited": entry.exited,
+        })
+    });
+    Ok(entries.collect())
 }
 
 /// Each running copy of the app, with the bundle it runs from and its windows on the screen.

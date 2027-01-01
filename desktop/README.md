@@ -456,7 +456,10 @@ target/debug/flightctl --socket /tmp/fd/control.sock --command state --command '
 The app a release ships takes no commands, so `flightctl --installed release` asks this Mac about it
 instead, and starts and changes nothing. Its reply names each copy that runs under `apps`, with its
 process, its version and the size of each window on the desktop that shows now, an empty list where
-none runs. `launchd_holds` says whether launchd has its agent, and `recording` gives the age of the
+none runs. `listed` names each entry Launch Services keeps of it, which is what the Dock shows an
+icon for: its process, whether it told macOS its launch is over under `ready`, until which its icon
+bounces, and under `exited` whether the process is gone while macOS keeps the entry for a launchd
+job it loaded. `launchd_holds` says whether launchd has its agent, and `recording` gives the age of the
 newest second in what the agent records. `--installed build` answers the same of a bundle a build
 made.
 
