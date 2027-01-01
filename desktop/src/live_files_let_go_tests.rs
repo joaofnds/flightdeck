@@ -18,7 +18,7 @@ use super::tests::{
     window_from_files_on,
 };
 use super::{FilesChart, Laid, Level};
-use crate::chart_axes::interval_text;
+use crate::chart_axes::{clock, interval_text};
 use crate::live_board_bar::{board_span_text, clock_on_day};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
@@ -50,7 +50,7 @@ pub(super) const NOW: u64 = NEXT_HOUR + DAY_SECONDS + 30;
 /// ten seconds each of its two CPUs, its processor's temperature above 50 degrees and the two
 /// tenths of a core of Steady's one process climb from nothing by a step a second, its graphics'
 /// temperature and what that process writes fall from the first, and in one of the ten macOS warns
-/// of its memory and its heat.
+/// of its memory and its heat. Its one fan keeps its speed.
 pub(super) fn recording_let_go(label: &str) -> PathBuf {
     recording_let_go_of(label, 120)
 }
@@ -73,6 +73,7 @@ fn recording_let_go_of(label: &str, ticks: u64) -> PathBuf {
         second
             .machine
             .push(files_value("gpu_celsius", 0, 50.0 - climbs));
+        second.machine.push(files_value("fan_rpm", 0, 1_350.0));
         for state in ["memory_pressure", "thermal_state"] {
             let warned = f64::from(u8::from(step == 3));
             second.machine.push(files_value(state, 0, warned));
@@ -405,6 +406,44 @@ fn a_second_held_in_an_hour_let_go_shows_the_averages_of_its_ten(cx: &mut TestAp
         }
         page.close();
     }
+}
+
+#[gpui::test]
+fn a_highest_held_in_an_hour_let_go_stands_beside_the_average_of_its_ten(cx: &mut TestAppContext) {
+    // Goal: a user who picks a line's highest reading finds that reading on the page, and not only
+    // the average of the ten seconds it is in.
+    // Method: hold the ninety percent the last of ten seconds read, of the whole Mac and then with
+    // Steady singled out, and read the heading of the processor.
+    let span = FIRST + 20..FIRST + 30;
+    let mut page = Page::over(cx, "let-go-hold-highest", FIRST..NEXT_HOUR);
+    let app = page.of(|page| page.files_board_table().unwrap().apps[0].key.clone());
+    page.hold(Target::of_second(span.end - 1));
+    let heading = |page: &Page| page.of(|page| chart_said(page, "board-cpu")["reading"].clone());
+
+    let whole = heading(&page);
+    page.page.update(&mut page.context, |page, cx| {
+        page.board_single(app, cx);
+    });
+    page.context.run_until_parked();
+    let singled = heading(&page);
+
+    let (when, read_at) = (board_span_text(&span), clock(span.end - 1, true));
+    let said = format!("45% on average, {when}, 90% at {read_at}");
+    assert_eq!([whole, singled], [said.clone(), said]);
+    page.close();
+}
+
+#[gpui::test]
+fn a_highest_that_says_what_its_average_does_is_said_once(cx: &mut TestAppContext) {
+    // Goal: a graph of what stood still over the ten seconds held gives one number, not two.
+    // Method: hold a second of the minute let go, in which the one fan never changed its speed.
+    let mut page = Page::over(cx, "let-go-hold-steady", FIRST..NEXT_HOUR);
+    page.hold(Target::of_second(FIRST + 27));
+
+    let fans = page.of(|page| chart_said(page, "board-fans")["reading"].clone());
+
+    assert_eq!(fans, "1,350 rpm");
+    page.close();
 }
 
 #[gpui::test]

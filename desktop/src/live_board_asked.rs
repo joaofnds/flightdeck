@@ -3,6 +3,7 @@
 //! at what they asked for.
 use gpui::{Bounds, Div, Pixels, Window, canvas, div, fill, point, prelude::*, px, rgb, size};
 
+use super::heading::HeadingText;
 use super::{BOARD_TEXT_SIZE, keyed};
 use crate::charts::{self, Scale};
 use crate::data::Panel;
@@ -25,43 +26,20 @@ const DASH_SHADE: f32 = 1.0;
 /// The most dashes a line has, well past those a plot across the widest screen takes.
 const DASHES_MAX: u16 = 2_048;
 
-/// A reading of the memory programs asked for, in words.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct AskedText {
-    pub(super) asked: String,
-    /// How much more that is than the Mac has, none where it is not.
-    pub(super) more: Option<String>,
-}
-
-impl AskedText {
-    /// What `value` says where the Mac has `installed`, taken `when`, which is empty where the
-    /// graph does not say.
-    pub(super) fn of(format: Format, (value, installed): (f32, f32), when: Option<&str>) -> Self {
-        let reading = format.reading(Some(value));
-        let asked = match when {
-            Some(when) => format!("{reading} asked for {when}"),
-            None => format!("{reading} asked for"),
-        };
-        // From the reading as it is said, so that the three numbers add up.
-        let more = value.round() - installed;
-        let more = (more >= 1.0).then(|| format.limit(more));
-        Self {
-            asked,
-            more: more.map(|more| format!("{more} more than fits")),
-        }
-    }
-
-    /// Both parts where they are no wider than `room`, or the first alone.
-    pub(super) fn within(self, room: impl Fn(&str) -> bool) -> String {
-        let whole = self.clone().whole();
-        if room(&whole) { whole } else { self.asked }
-    }
-
-    pub(super) fn whole(self) -> String {
-        match self.more {
-            Some(more) => format!("{}, {more}", self.asked),
-            None => self.asked,
-        }
+/// What `value` of the memory programs asked for says where the Mac has `installed`, taken `when`,
+/// which is none where the graph does not say, and how much more that is than the Mac has.
+fn asked_text(format: Format, (value, installed): (f32, f32), when: Option<&str>) -> HeadingText {
+    let reading = format.reading(Some(value));
+    let said = match when {
+        Some(when) => format!("{reading} asked for {when}"),
+        None => format!("{reading} asked for"),
+    };
+    // From the reading as it is said, so that the three numbers add up.
+    let more = value.round() - installed;
+    let more = (more >= 1.0).then(|| format.limit(more));
+    HeadingText {
+        said,
+        more: more.map(|more| format!("{more} more than fits")),
     }
 }
 
@@ -113,7 +91,7 @@ impl LiveDashboard {
         &self,
         panel: &Panel,
         index: Option<usize>,
-    ) -> Option<AskedText> {
+    ) -> Option<HeadingText> {
         let value = |line| self.board_value(panel, line, index);
         let (asked, installed) = match keyed(panel) {
             Keyed::Stacked(_) => {
@@ -131,7 +109,7 @@ impl LiveDashboard {
         };
         let when = self.board_large(&panel.id).then(|| self.board_when());
         let format = self.board_format(&panel.id);
-        Some(AskedText::of(format, (asked, installed), when.as_deref()))
+        Some(asked_text(format, (asked, installed), when.as_deref()))
     }
 }
 

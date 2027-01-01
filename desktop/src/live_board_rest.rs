@@ -10,7 +10,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use recording_files::ReadError;
 use recording_files::level::Level;
+use recording_files::read::Points;
 
 use super::work::Selection;
 use super::{
@@ -18,8 +20,9 @@ use super::{
     NANOSECONDS_PER_SECOND, NEWEST_TRAIL_SECONDS, Page, REACH_PLOT_POINTS_MIN, point_seconds,
     shown_of, since_epoch,
 };
+use crate::data::Panel;
 use crate::live_dashboard::LiveDashboard;
-use crate::live_projection::{files_point_index, page_panels};
+use crate::live_projection::{OwnersDrawn, files_point_index, page_panels};
 use crate::live_source_mode::SourceMode;
 
 /// The longest the table goes without a read, so an App that starts is listed within a minute, and
@@ -96,6 +99,21 @@ impl Page {
     }
 }
 
+/// Puts the highest reading of the one singled out in each of `panels` that draws it alone, as
+/// `apps` describe them, over the wall seconds `second` that one of `points` stands for.
+fn board_alone_highs(
+    apps: &[OwnersDrawn],
+    panels: &mut [Panel],
+    (points, second): (&Points, &std::ops::Range<u64>),
+) -> Result<(), ReadError> {
+    for panel in panels.iter_mut().filter(|panel| panel.board.alone) {
+        if let Some(chart) = apps.iter().find(|chart| chart.id() == panel.id) {
+            chart.put_highs(panel, points, (&[], second))?;
+        }
+    }
+    Ok(())
+}
+
 impl FilesChart {
     /// The charts at the newest second the readouts read, before a chosen second takes its place.
     pub(super) fn read_board_newest(&self) -> Result<BoardAlone, FilesError> {
@@ -148,7 +166,11 @@ impl FilesChart {
             None,
         )
         .map_err(FilesError::Chart)?;
-        let panels = panels.into_iter().map(Rc::unwrap_or_clone).collect();
+        let mut panels: Vec<_> = panels.into_iter().map(Rc::unwrap_or_clone).collect();
+        if self.seconds.level() > Level::Second {
+            board_alone_highs(&apps, &mut panels, (&self.seconds, &second))
+                .map_err(FilesError::Read)?;
+        }
         Ok(Some(Arc::new(panels)))
     }
 

@@ -31,6 +31,9 @@ pub(crate) struct BoardHeld {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ApartReading {
     pub(crate) value: Option<f32>,
+    /// The highest of the seconds `value` is the mean of, and the wall second that read it, none
+    /// where it is one second's own.
+    pub(crate) highest: Option<(f32, u64)>,
     /// Whether some of what adds up to it was not read.
     pub(crate) partial: bool,
     /// Whether the process the line draws was not running then.
@@ -44,8 +47,13 @@ impl ApartReading {
         let read = panel.and_then(|panel| {
             let line = panel.lines.iter().find(|line| line.name == name)?;
             let newest = line.values.len().checked_sub(1)?;
+            let reached = line.extremes.as_ref().and_then(|line| line.at(newest));
+            let reached = reached.and_then(|reach| Some((reach.high.to_f32()?, reach.peak)));
+            let owner = line.owner.and_then(|owner| owner.peak);
+            let highest = reached.or(owner.map(|peak| (peak.value, peak.place)));
             Some(Self {
                 value: line.values[newest],
+                highest: highest.map(|(value, place)| (value, place.wall_second)),
                 partial: line.partial_at(newest),
                 absent: line.absent_at(newest),
             })

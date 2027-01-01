@@ -47,6 +47,8 @@ mod asked;
 mod board_key;
 #[path = "live_board_rows.rs"]
 mod board_rows;
+#[path = "live_board_heading.rs"]
+mod heading;
 use asked::ASKED_FOR;
 pub(super) use board_key::swatch_area;
 use board_key::{
@@ -54,6 +56,7 @@ use board_key::{
 };
 pub(super) use board_rows::lines_in_order;
 use board_rows::{Row, card_rows, key_rows};
+use heading::HeadingText;
 
 /// How far past the window's edge a module is drawn, so one scrolled in is never blank.
 const VIEW_MARGIN: f32 = 60.0;
@@ -87,7 +90,7 @@ const MODULE_GROUP: &str = "board-module";
 /// What a chart's module says beside its plot.
 struct ChartText {
     /// The whole chart's reading, none where each line has its own in the key.
-    reading: Option<String>,
+    reading: Option<HeadingText>,
     /// How much of the range the recording keeps what the chart splits for, where it is not all, or
     /// that it holds none of it.
     kept: Option<String>,
@@ -436,15 +439,9 @@ impl LiveDashboard {
         // The heading says of the plot's axis whether it reaches past all the Mac has.
         let mut text = self.board_chart_text(panel, index);
         let levels = self.board_levels_beside((panel, frame.plot), index);
-        if !levels.is_empty() {
-            text.reading = None;
-        }
-        if let Some(asked) = self
-            .board_asked_text(panel, index)
-            .filter(|_| text.reading.is_some())
-        {
-            text.reading = Some(asked.within(|words| reading_fits(panel, words, module.width)));
-        }
+        let reading = text.reading.filter(|_| levels.is_empty());
+        let fits = |words: &str| reading_fits(panel, words, module.width);
+        text.reading = reading.map(|reading| reading.within(fits));
         let area = charts::plot_area(frame.plot);
         let mark = self.board_installed_mark(panel, frame.plot - area.origin);
         let chart = div()
@@ -743,7 +740,7 @@ impl LiveDashboard {
 
     /// The one reading beside the title of `panel` at its point `index`, none where each of its
     /// lines has its own.
-    fn board_chart_text_reading(&self, panel: &Panel, index: Option<usize>) -> Option<String> {
+    fn board_chart_text_reading(&self, panel: &Panel, index: Option<usize>) -> Option<HeadingText> {
         let format = self.board_format(&panel.id);
         let value = |line| self.board_value(panel, line, index);
         let let_go = self.board_let_go(&panel.id);
@@ -754,10 +751,10 @@ impl LiveDashboard {
         let asked = self
             .board_asked_text(panel, index)
             .filter(|_| !(let_go && keyed(panel) == Keyed::Singled));
-        if let Some(asked) = asked {
-            return Some(asked.whole());
+        if asked.is_some() {
+            return asked;
         }
-        match keyed(panel) {
+        let said = match keyed(panel) {
             Keyed::Singled if let_go => Some(SPLIT_LET_GO.into()),
             Keyed::Stacked(_) if let_go && value(panel.lines.len() - 1).is_none() => {
                 Some(SPLIT_LET_GO.into())
@@ -778,7 +775,27 @@ impl LiveDashboard {
                 says.then(|| self.board_when())
             }
             Keyed::States => None,
+        };
+        Some(HeadingText {
+            said: said?,
+            more: self.board_highest_held(panel),
+        })
+    }
+
+    /// The highest of the ten seconds the heading of `panel` averages where the recording has let
+    /// go of the second the user holds, and when it was read, since a highest reading they picked
+    /// is otherwise nowhere on the page. None where it says the same as the average.
+    fn board_highest_held(&self, panel: &Panel) -> Option<String> {
+        if self.board_averages() {
+            return None; // The heading reads the whole range.
         }
+        let name = &panel.lines.get(heading_line(panel)?)?.name;
+        let held = self.files_board_apart(&panel.id, name)?;
+        let (highest, second) = held.highest?;
+        let format = self.board_format(&panel.id);
+        let said = format.reading(Some(highest));
+        let differs = said != format.reading(held.value);
+        differs.then(|| format!("{said} at {}", clock(second, true)))
     }
 
     /// What the row under `graph` says of the second or the range its readings are of, none for a
@@ -934,11 +951,8 @@ impl LiveDashboard {
         let text = self.board_chart_text(panel, index);
         let keys = text.keys.into_iter();
         let keys = keys.map(|key| format!("{} {}", key.name, key.reading));
-        text.reading
-            .into_iter()
-            .chain(keys)
-            .collect::<Vec<_>>()
-            .join("; ")
+        let reading = text.reading.iter().map(HeadingText::whole);
+        reading.chain(keys).collect::<Vec<_>>().join("; ")
     }
 
     /// The rows of `panel`, painted at `plot`, a tooltip lists. Of the cores it names only the one
@@ -1237,7 +1251,7 @@ impl LiveDashboard {
     /// line a tooltip's notes speak of, since each line of a chart of many reached its own at
     /// another second. It leaves out the unit the rows leave out.
     fn board_tooltip_highest(&self, panel: &Panel, second: u64) -> Option<String> {
-        let line = tooltip_line(panel)?;
+        let line = heading_line(panel)?;
         let name = &panel.lines.get(line)?.name;
         let width = self.plots.last_width(&panel.id)?;
         let format = self.board_format(&panel.id);
@@ -1296,7 +1310,7 @@ impl LiveDashboard {
                 serde_json::json!({
                     "id": panel.id,
                     "title": panel.title,
-                    "reading": text.reading,
+                    "reading": text.reading.as_ref().map(HeadingText::whole),
                     "lines": keys.collect::<Vec<_>>(),
                     "colors": colors.collect::<Vec<_>>(),
                     "facts": facts.collect::<Vec<_>>(),
@@ -1336,9 +1350,9 @@ fn tooltip_card(panel: &Panel) -> Div {
         .border_color(rgb(ink::EDGE))
 }
 
-/// The line of `panel` a tooltip's notes speak of: its only line, or the whole its layers add up
-/// to. None on a chart of many, which each have their own.
-fn tooltip_line(panel: &Panel) -> Option<usize> {
+/// The line of `panel` its heading reads and a tooltip's notes speak of: its only line, or the
+/// whole its layers add up to. None on a chart of many, which each have their own.
+fn heading_line(panel: &Panel) -> Option<usize> {
     match keyed(panel) {
         Keyed::Alone | Keyed::Singled => Some(0),
         Keyed::Stacked(_) => Some(panel.lines.len() - 1),
@@ -1530,7 +1544,8 @@ fn board_heading(
     (panel, text, large): (&Panel, &ChartText, bool),
     (frame, room): (&Frame, Pixels),
 ) -> Div {
-    let heading = heading.children(text.reading.clone().map(|reading| {
+    let heading = heading.children(text.reading.as_ref().map(|reading| {
+        let reading = reading.whole();
         let selector = format!("board-reading:{}:{reading}", panel.id);
         div()
             .debug_selector(move || selector)
@@ -1589,9 +1604,10 @@ fn reading_fits(panel: &Panel, reading: &str, width: Pixels) -> bool {
 /// Whether `note` stands beside the title and the reading of `panel` in a module `width` wide. It
 /// gives way where it does not, since the reading says more.
 fn note_fits(panel: &Panel, text: &ChartText, (note, width): (&str, Pixels)) -> bool {
-    let reading = text.reading.as_deref().unwrap_or_default();
+    let reading = text.reading.as_ref().map(HeadingText::whole);
+    let reading = reading.unwrap_or_default();
     let taken = text_width(&panel.title, TITLE_SIZE)
-        + text_width(reading, READING_SIZE)
+        + text_width(&reading, READING_SIZE)
         + text_width(note, KEY_TEXT_SIZE);
     let gaps = 2.0 * HEADING_GAP + 2.0 * MODULE_PADDING;
     taken + gaps <= f32::from(width)
