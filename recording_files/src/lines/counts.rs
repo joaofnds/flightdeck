@@ -66,8 +66,11 @@ impl SecondReadings<'_> {
                 | Line::NetworkSentPackets
                 | Line::NetworkReceiveErrors
                 | Line::NetworkSendErrors
+                | Line::NetworkReceivedSent
         ) {
-            let present = u64_from_usize(readings_of(self.machine, readings[0]).len());
+            let present = readings.iter();
+            let present = present.map(|&reading| readings_of(self.machine, reading).len());
+            let present = u64_from_usize(present.min().unwrap_or(0));
             result.measured = if measured { present } else { 0 };
             let expected = self
                 .count(code("interfaces_seen"), &mut result)

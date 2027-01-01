@@ -1329,9 +1329,17 @@ A minute, hour or day file 0.8.33 and before wrote has no column for the externa
 processes. A read answers those measures there as readings nobody took, for each App and process
 group that ran, so a chart names no App there and breaks its line rather than drawing a program
 that sent nothing.
-0.8.31 and before refuse a minute file that holds the traffic, since the state of each process says
-there why a reading of it is absent, in bits they know nothing of. So whoever goes back to one of
-them finds those minutes missing until a newer version reads them again.
+Whoever goes back to 0.8.33 or before loses sight of what a newer version wrote. Those versions
+refuse every hour and day file that holds the line of the network both ways, and a minute file in
+which a process or coalition withholds its traffic, since bits they know nothing of say so. Both read
+again after the next update. An hour they build from the minutes they can read has no traffic, and
+keeps none once its minutes are [gone](#letting-go).
+
+An hour or day file 0.8.33 and before wrote has no line of what the network moved both ways
+together. A read that asks for it asks for the line of each way too, and gives their sum in each
+span where fewer seconds hold the line than hold each way. Where the two ways were not read in the
+same seconds, the sum is that of their means over the seconds of the way read least. No file says in
+which second the two together were highest, so such a span has no highest.
 
 An hour past a day old cannot be written again, since its minutes are [gone](#letting-go). So a
 version that changes the hour or day file must go on reading FDHOURF4 and FDDAYFL3, where every

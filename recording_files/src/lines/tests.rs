@@ -745,6 +745,32 @@ fn a_network_line_sums_the_changes_per_second_the_second_holds() {
     assert_eq!(received, Some(4_000.0));
 }
 
+#[test]
+fn the_network_received_and_sent_line_is_the_two_lines_of_each_way_added_up() {
+    // Goal: the whole Mac's line over the Apps of the network graph is what its interfaces
+    // received and sent together, so it agrees with the graph that draws each way, and is none
+    // where the second knows one way only.
+    // Method: two interfaces that received, one of which has no change of what it sent, then the
+    // same without anything sent.
+    let mut machine = vec![
+        value("interface_received_bytes", 0, 1_000),
+        value("interface_received_bytes", 1, 3_000),
+        value("interface_sent_bytes", 1, 200),
+    ];
+    let lines = [
+        Line::NetworkReceived,
+        Line::NetworkSent,
+        Line::NetworkReceivedSent,
+    ];
+
+    let read_both = lines.map(|line| read(line, machine.clone()));
+    machine.truncate(2);
+    let read_one = lines.map(|line| read(line, machine.clone()));
+
+    assert_eq!(read_both, [Some(4_000.0), Some(200.0), Some(4_200.0)]);
+    assert_eq!(read_one, [Some(4_000.0), None, None]);
+}
+
 /// A complete scan of the disks, each read and not failed, with `counters` of each disk by
 /// name.
 fn disks(counters: &[(&str, [i64; 2])]) -> Vec<MachineValue> {

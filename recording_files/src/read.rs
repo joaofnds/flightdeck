@@ -96,6 +96,8 @@ mod levels_tests;
 #[cfg(test)]
 mod newest_tests;
 #[cfg(test)]
+mod older_periods_tests;
+#[cfg(test)]
 mod onward_tests;
 #[cfg(test)]
 mod refusals_tests;
@@ -235,13 +237,23 @@ pub struct ReadingName {
 pub type High = crate::summary::High<ReadingName>;
 
 impl Points {
+    /// Those of `lines`. One of the network both ways brings the line of each way, which stand for
+    /// it in an hour or day that holds only them.
     #[must_use]
     pub fn new(lines: &[Line]) -> Self {
+        let mut lines = lines.to_vec();
+        if lines.contains(&Line::NetworkReceivedSent) {
+            for way in [Line::NetworkReceived, Line::NetworkSent] {
+                if !lines.contains(&way) {
+                    lines.push(way);
+                }
+            }
+        }
         Self {
             kept_from: 0,
             first_stamp: u64::MAX,
-            lines: lines.to_vec(),
-            line_places: line_places(lines),
+            line_places: line_places(&lines),
+            lines,
             level: Level::Second,
             places: Vec::new(),
             disk_scans: Vec::new(),

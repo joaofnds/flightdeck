@@ -349,9 +349,54 @@ impl Spans {
         Ok(())
     }
 
-    fn points(self, points: &mut Points) {
+    /// Gives the network both ways, in each span where fewer seconds hold it than hold each way,
+    /// the sum of the two. Flightdeck 0.8.33 and before built hours and days without it. The span
+    /// then has no highest, since nothing says in which second the two together were highest.
+    fn network_ways_sum(&mut self) {
+        let place = |line| self.lines.iter().position(|&each| each == line);
+        let Some(both) = place(Line::NetworkReceivedSent) else {
+            return;
+        };
+        let [Some(received), Some(sent)] = [Line::NetworkReceived, Line::NetworkSent].map(place)
+        else {
+            unreachable!("the points of the network both ways hold each way");
+        };
+        let summaries = Arc::make_mut(&mut self.summaries);
+        for &start in self.ticks.keys() {
+            let Some(span) = summaries.place(start) else {
+                continue;
+            };
+            let read = [both, received, sent].map(|position| summaries.line(span, position));
+            let [both_ways, received, sent] = read;
+            // A second can hold one way alone, so each way adds the mean of the seconds it has.
+            let fewer = if sent.values.count < received.values.count {
+                sent
+            } else {
+                received
+            };
+            let seconds = fewer.values.count;
+            if both_ways.values.count >= seconds {
+                continue;
+            }
+            let [Some(received), Some(sent)] = [received, sent].map(|way| way.values.mean()) else {
+                unreachable!("a line of fewer seconds than each way leaves none without one");
+            };
+            let sum = (received + sent) * crate::convert::f64_from_u64(seconds);
+            summaries.change(start, both, |line| {
+                line.values = LineSummary {
+                    count: seconds,
+                    sum,
+                    high: None,
+                };
+                line.count = fewer.count;
+            });
+        }
+    }
+
+    fn points(mut self, points: &mut Points) {
         assert_eq!(points.asked(), self.asked());
         assert_eq!(points.level, self.level);
+        self.network_ways_sum();
         points.incomplete = self.incomplete;
         points.gaps_take(&self.gaps, &self.seconds);
         points.gaps_sort();

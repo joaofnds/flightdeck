@@ -47,6 +47,9 @@ pub(crate) static FACTS_TWO_LEVELS: LazyLock<Vec<u8>> = LazyLock::new(|| {
 /// go unread for a while.
 pub(crate) const EVERY_ITEM_OPEN: &[u8] = include_bytes!("../fixtures/minute4/every_item.open");
 pub(crate) const EVERY_ITEM_OLDER: &[u8] = include_bytes!("../fixtures/minute4/every_item.minute");
+/// The hour and the day Flightdeck 0.8.32 built of that minute.
+pub(crate) const EVERY_ITEM_HOUR: &[u8] = include_bytes!("../fixtures/period/every_item.hour");
+pub(crate) const EVERY_ITEM_DAY: &[u8] = include_bytes!("../fixtures/period/every_item.day");
 /// Six seconds of six processes and one coalition, as Flightdeck 0.8.20's open file.
 pub(crate) const COALITIONS_OPEN: &[u8] = include_bytes!("../fixtures/minute5/coalitions.open");
 /// Eight seconds of four processes, as Flightdeck 0.8.30's open file and as the minute it sealed.

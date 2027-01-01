@@ -98,6 +98,8 @@ pub enum Line {
     NetworkSentPackets,
     NetworkReceiveErrors,
     NetworkSendErrors,
+    /// Bytes every interface received and sent per second.
+    NetworkReceivedSent,
     /// Bytes every disk read per second.
     DiskRead,
     DiskWritten,
@@ -312,6 +314,7 @@ impl Line {
             Self::NetworkSentPackets => 63,
             Self::NetworkReceiveErrors => 64,
             Self::NetworkSendErrors => 65,
+            Self::NetworkReceivedSent => 66,
             Self::DiskRead => 70,
             Self::DiskWritten => 71,
             Self::DiskReads => 72,
@@ -381,6 +384,7 @@ impl Line {
             | Self::NetworkSentPackets
             | Self::NetworkReceiveErrors
             | Self::NetworkSendErrors
+            | Self::NetworkReceivedSent
             | Self::DiskRead
             | Self::DiskWritten
             | Self::DiskReads
@@ -422,7 +426,7 @@ impl Line {
 }
 
 /// Every line of one series, in the order of its code.
-const ONE_SERIES: [Line; 65] = [
+const ONE_SERIES: [Line; 66] = [
     Line::CpuBusy,
     Line::LogicalCpus,
     Line::CpuBusySum,
@@ -462,6 +466,7 @@ const ONE_SERIES: [Line; 65] = [
     Line::NetworkSentPackets,
     Line::NetworkReceiveErrors,
     Line::NetworkSendErrors,
+    Line::NetworkReceivedSent,
     Line::DiskRead,
     Line::DiskWritten,
     Line::DiskReads,
@@ -621,7 +626,8 @@ pub(crate) fn line_sample(line: Line, second: &SecondReadings<'_>) -> Option<Sam
         | Line::NetworkReceivedPackets
         | Line::NetworkSentPackets
         | Line::NetworkReceiveErrors
-        | Line::NetworkSendErrors => line_value_network(line_reading(line), second),
+        | Line::NetworkSendErrors
+        | Line::NetworkReceivedSent => line_value_network(line_readings(line), second),
         Line::DiskRead
         | Line::DiskWritten
         | Line::DiskReads
@@ -668,17 +674,19 @@ fn line_value_as_read(reading: u16, second: &SecondReadings<'_>) -> Option<f64> 
     }
 }
 
-/// The change per second of `counter` summed over the interfaces the second holds a change of,
+/// The change per second of `counters` summed over the interfaces the second holds a change of,
 /// which leaves out an interface the tick before did not read, such as one that came up since, and
-/// one whose counter went back, rather than break the line where the others were read.
-fn line_value_network(counter: u16, second: &SecondReadings<'_>) -> Option<f64> {
-    let values = readings_of(second.machine, counter);
-    if values.is_empty() {
-        return None;
-    }
-    let change = values
-        .iter()
-        .try_fold(0_u64, |sum, value| sum.checked_add(change_of(value)?))?;
+/// one whose counter went back, rather than break the line where the others were read. None where
+/// it holds no change of one of them.
+fn line_value_network(counters: &[u16], second: &SecondReadings<'_>) -> Option<f64> {
+    let change = counters.iter().try_fold(0_u64, |sum, &counter| {
+        let values = readings_of(second.machine, counter);
+        if values.is_empty() {
+            return None;
+        }
+        let mut values = values.iter();
+        values.try_fold(sum, |sum, value| sum.checked_add(change_of(value)?))
+    })?;
     rate(change, second)
 }
 
@@ -841,6 +849,7 @@ pub fn line_readings(line: Line) -> &'static [u16] {
         Line::NetworkSentPackets => const { &[code("interface_sent_packets")] },
         Line::NetworkReceiveErrors => const { &[code("interface_receive_errors")] },
         Line::NetworkSendErrors => const { &[code("interface_send_errors")] },
+        Line::NetworkReceivedSent => &NETWORK_RECEIVED_SENT,
         Line::DiskRead => const { &disks::sum_readings("disk_read_bytes") },
         Line::DiskWritten => const { &disks::sum_readings("disk_written_bytes") },
         Line::DiskReads => const { &disks::sum_readings("disk_reads") },
@@ -865,6 +874,10 @@ pub fn line_readings(line: Line) -> &'static [u16] {
     }
 }
 
+static NETWORK_RECEIVED_SENT: [u16; 2] = [
+    code("interface_received_bytes"),
+    code("interface_sent_bytes"),
+];
 static MEMORY_APP: [u16; 2] = [
     code("memory_anonymous_bytes"),
     code("memory_purgeable_bytes"),

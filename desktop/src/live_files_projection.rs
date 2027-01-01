@@ -802,6 +802,7 @@ fn line_of_machine(key: &str) -> Option<Line> {
         "thermal_state" => Line::ThermalState,
         "network_rx_bps" => Line::NetworkReceived,
         "network_tx_bps" => Line::NetworkSent,
+        "network_rx_tx_bps" => Line::NetworkReceivedSent,
         "network_rx_packets_per_second" => Line::NetworkReceivedPackets,
         "network_tx_packets_per_second" => Line::NetworkSentPackets,
         "network_rx_errors_per_second" => Line::NetworkReceiveErrors,

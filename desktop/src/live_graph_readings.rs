@@ -208,7 +208,7 @@ pub(crate) fn line_units(line: Line) -> Units {
         | Line::DiskRead
         | Line::DiskWritten
         | Line::DiskReadWritten => Units::of(Format::Rate, MEGABYTE),
-        Line::NetworkReceived | Line::NetworkSent => NETWORK,
+        Line::NetworkReceived | Line::NetworkSent | Line::NetworkReceivedSent => NETWORK,
         // macOS counts these in pages, which say how much memory they are only as bytes.
         Line::Compressions | Line::Decompressions => Units::of(Format::Rate, MEGABYTE / PAGE_BYTES),
         Line::Pageins
