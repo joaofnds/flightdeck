@@ -548,7 +548,7 @@ impl LiveDashboard {
         } else if began.is_some() {
             "since the recording began".into()
         } else if resumed.is_some() {
-            "since the recording went on".into()
+            "since the recording resumed".into()
         } else {
             format!("in the {}", self.range_label().replacen('L', "l", 1))
         };

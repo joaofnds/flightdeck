@@ -74,7 +74,8 @@ impl LiveDashboard {
                 group.child(control)
             });
         let says = "How often the window updates. Faster updates use more of the processor while \
-                    the window shows. The recording keeps one reading a second either way.";
+                    the window shows. The recording keeps one reading a second whichever you \
+                    choose.";
         settings_section("Window")
             .child(settings_row("updates", "Updates", Some(says.into())).child(group))
     }

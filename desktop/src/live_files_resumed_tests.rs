@@ -231,7 +231,7 @@ fn the_simple_page_says_since_when_it_speaks_after_a_pause(cx: &mut TestAppConte
         board.tick(tick);
     }
 
-    assert!(resumed.contains("since the recording went on"), "{resumed}");
+    assert!(resumed.contains("since the recording resumed"), "{resumed}");
     let filled = board.headline();
     assert!(filled.contains("in the last 15 seconds"), "{filled}");
     board.close();
