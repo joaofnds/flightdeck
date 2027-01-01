@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui::{App, Context, IntoElement, prelude::*};
 use recording_files::directory::Directory;
-use recording_files::lifecycle::sensitive::descriptors::{ALLOCATED_MAX, Choice as Grant, Store};
+use recording_files::lifecycle::sensitive::descriptors::{Choice as Grant, Store};
 use recording_files::lifecycle::sensitive::{Error, Source};
 use recording_files::names::Name;
 use recording_files::retention::RetentionPeriod;
@@ -268,7 +268,7 @@ fn history_description(source: Source, state: State) -> String {
             "Save {detail} for all accessible processes on this Mac, for up to 12 hours or the \
              shorter recording period, in at most {}. {beside} Turning this off deletes what it \
              saved.",
-            settings_space_text(ALLOCATED_MAX)
+            settings_space_text(source.allocated_max())
         ),
     }
 }
@@ -314,7 +314,7 @@ mod tests {
         let told = history_description(Source::Files, State::Off((1, 2)));
 
         assert!(told.contains("A path can itself be private."), "{told}");
-        assert!(told.contains("in at most 67 MB"), "{told}");
+        assert!(told.contains("in at most 134 MB"), "{told}");
         assert!(
             told.contains("the addresses and ports of internet sockets"),
             "{told}"

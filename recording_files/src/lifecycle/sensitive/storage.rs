@@ -51,8 +51,6 @@ const LIST_TAG: u8 = 4;
 const MINUTE_TAG: u8 = 8;
 pub(super) const PAYLOAD_MAX: usize = 32 * 1024;
 pub(super) const MINUTE_MAX: usize = 512 * 1024;
-/// The most room one choice's files take on the disk.
-pub const ALLOCATED_MAX: u64 = 64 * 1024 * 1024;
 const RESERVE: u64 = 1024 * 1024;
 const ACCESS: &str = "access";
 const PROGRESS: &str = ".progress.tmp";
@@ -86,6 +84,16 @@ pub(super) struct Access {
 }
 
 impl Source {
+    /// The most room this choice's files take on the disk. Lists of open files need more than lists
+    /// of sockets to keep twelve busy hours.
+    #[must_use]
+    pub const fn allocated_max(self) -> u64 {
+        match self {
+            Self::Files => 128 * 1024 * 1024,
+            Self::Network => 64 * 1024 * 1024,
+        }
+    }
+
     pub(super) fn name(self) -> Name {
         Name::text(match self {
             Self::Files => "trial-paths",
@@ -691,7 +699,8 @@ impl Storage {
 
         Ok(!listed.past_bound
             && (rows < self.layout.files() || reuse)
-            && blocks.saturating_mul(512).saturating_add(incoming) <= ALLOCATED_MAX - RESERVE)
+            && blocks.saturating_mul(512).saturating_add(incoming)
+                <= self.source.allocated_max().strict_sub(RESERVE))
     }
 }
 

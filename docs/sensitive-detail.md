@@ -103,9 +103,9 @@ erasure from external backups or while the Mac is off.
 
 ## Space and coverage
 
-Reserve **at most 64 MiB per choice**, 128 MiB combined. Charge allocated storage
-including metadata, indexes, temporary and damaged copies before admitting a
-write. Count pending deletion until space is actually released. Keep cleanup
+Reserve **at most 128 MiB for open files and 64 MiB for sockets**, 192 MiB combined.
+Charge allocated storage including metadata, indexes, temporary and damaged copies before
+admitting a write. Count pending deletion until space is actually released. Keep cleanup
 possible at the cap. A row that cannot fit leaves an explicit gap. Drop it whole,
 preserve earlier evidence and continue the other source and ordinary recording.
 Resume with a fresh observation when space returns. Never interpret a missing
@@ -117,26 +117,27 @@ of 1,582,078,790 bytes per day already exceeds the 1.5 GB target. Before enablin
 either source, measure allocated bytes, physical writes, CPU and omissions alone
 and together. Reduce coverage explicitly or revisit the limits if they do not fit.
 
-**Open files fit twelve hours in 64 MiB in ordinary use, and not through a busy half day.** On
-1 January 2027 a simulated half day went through the
+**Twelve hours fit in every load simulated.** On 1 January 2027 a simulated half day went through the
 [minute archive](#c4-controlled-descriptor-history), one tick a second. Its file lists were made up
 to match the ones a probe sized in memory on an M5 Pro on 21 December 2026, 848 processes with 8
 files each whose rows pack to 67 KB a minute. That day 1 to 2 lists changed a second in ordinary
 use, and 12 in the busiest minute, beside about 200 process starts a second. A full choice refuses
 each new minute until an old one expires, so what it loses is the newest.
 
-| Made-up lists | Room a minute | Full after | Room at twelve hours without a limit | Written a day |
-| --- | ---: | ---: | ---: | ---: |
-| Files, 2 lists changed a second | 68 KiB | never | 48 MiB | 115 MB |
-| Files, 12 lists changed a second | 94 KiB | 11.4 h | 66 MiB | 145 MB |
-| Files, 24 lists changed a second | 123 KiB | 8.7 h | 86 MiB | 187 MB |
-| Sockets, one process replaced a second | 20 KiB | never | 14 MiB | 38 MB |
-| Sockets, 14 processes replaced a second | 32 KiB | never | 23 MiB | 58 MB |
+| Made-up lists | Room a minute | Room at twelve hours | Written a day |
+| --- | ---: | ---: | ---: |
+| Files, 2 lists changed a second | 68 KiB | 48 MiB | 115 MB |
+| Files, 12 lists changed a second | 95 KiB | 67 MiB | 158 MB |
+| Files, 24 lists changed a second | 124 KiB | 87 MiB | 204 MB |
+| The same, over twice as many paths | 148 KiB | 105 MiB | 243 MB |
+| Sockets, one process replaced a second | 20 KiB | 14 MiB | 38 MB |
+| Sockets, 14 processes replaced a second | 32 KiB | 23 MiB | 58 MB |
 
 The probe read eleven minutes of lists in all, so how those of a whole day pack is not measured.
-Where they pack a quarter worse, the first row takes 59 MiB and the second fills after 9.3 hours.
-Each choice has a folder of its own, so both together take the sum. The bytes written leave out
-what cutting an expiring minute writes again.
+The fourth row is there for lists that pack worse. Open files had 64 MiB until the owner raised it
+that day, because the second row fills that after 11.4 hours. Each choice has a folder of its own,
+so both together take the sum. The bytes written leave out what cutting an expiring minute writes
+again.
 
 **The first tick of each minute takes most of the room**, since it writes every list again so that
 the minute reads back on its own. With nothing changing at all, the first row still takes 63 of its
@@ -593,7 +594,7 @@ invented values or controlled child observations in separate owner-only
 directories. The single-endpoint fixture admits 128 individual observations.
 The minute archive allows 768 batches per choice. Each batch can hold
 8 MiB decoded and 512 KiB compressed. The archive checks allocated blocks
-before writing and reserves 1 MiB of each 64 MiB allowance for cleanup.
+before writing and reserves 1 MiB of each choice's allowance for cleanup.
 The single-observation fixtures use test grants and clocks. The controlled
 desktop restores minute archives from the saved choices.
 
@@ -633,8 +634,8 @@ cargo test --locked --manifest-path desktop/Cargo.toml --bin flightdeck -- \
 Settings explains the socket lookup, the room each choice may take, what a path can give away and
 the deletion under each choice while it is still off.
 
-**Before rollout**, settle the room open files get for a [busy half day](#space-and-coverage).
-Verify real user grants, idle and wake scheduling, and deletion through the installed recorder.
+**Before rollout**, verify real user grants, idle and wake scheduling, and deletion through the
+installed recorder.
 Repeat the E3 measurements for both choices separately and together.
 The fixture establishes neither the cost of sustained recording nor coverage
 of a real machine overnight.
