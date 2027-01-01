@@ -20,9 +20,9 @@ use file_rows::FileRows;
 
 /// Bytes the threads of a read decode the rows of its minutes in at most, together, since the app
 /// may hold 416 MiB (docs/implementation-plan.md, Desktop memory). A minute of builds names over a
-/// hundred thousand processes and takes about 20 MB, where most take 3 to 5, so every thread a
-/// read has decodes the quiet minutes and only a few decode builds side by side.
-const DECODE_BYTES_MAX: usize = 80 * 1_024 * 1_024;
+/// hundred thousand processes and takes about 20 MB, where most take 3 to 5, so nearly every thread
+/// a read has decodes the quiet minutes and only two decode builds side by side.
+const DECODE_BYTES_MAX: usize = 48 * 1_024 * 1_024;
 
 /// A minute file whose rows count for file `file` of those a pass answers.
 struct RowMinute {
