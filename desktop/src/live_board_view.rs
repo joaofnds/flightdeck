@@ -1657,7 +1657,7 @@ fn averages_line(panel: &Panel, width: Pixels) -> Option<u32> {
     condense::whole_apart(panel, width).then(|| charts::color(&whole.color))
 }
 
-fn seconds_text(seconds: u64) -> String {
+pub(crate) fn seconds_text(seconds: u64) -> String {
     match seconds {
         seconds if seconds.is_multiple_of(3600) => format!("{} h", seconds / 3600),
         seconds if seconds.is_multiple_of(60) => format!("{} min", seconds / 60),

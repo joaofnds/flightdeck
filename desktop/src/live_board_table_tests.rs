@@ -59,7 +59,8 @@ fn a_note_without_the_room_leaves_out_whole_words() {
     assert_eq!(fits(range, 200.0).as_deref(), Some(range));
     assert_eq!(fits(range, 70.0).as_deref(), Some("averages"));
     assert_eq!(fits(range, 30.0), None);
-    let span = "averages, 05:10 – 05:20";
+    let span = "10 s averages, 05:10 – 05:20";
+    assert_eq!(fits(span, 120.0).as_deref(), Some("10 s averages"));
     assert_eq!(fits(span, 70.0).as_deref(), Some("averages"));
     assert_eq!(fits("at 05:01:40", 30.0), None);
 }

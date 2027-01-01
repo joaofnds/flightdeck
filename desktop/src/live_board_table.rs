@@ -21,6 +21,7 @@ use crate::live_board_bar::{board_span_text, clock_on_day};
 use crate::live_board_format::reads_little;
 use crate::live_chart_view::board_view::{
     BOARD_TEXT_SIZE, HEADING_GAP, TITLE_SIZE, board_notice, heading_row, module_heading,
+    seconds_text,
 };
 use crate::live_chart_view::edit_view::REMOVE_ROOM;
 use crate::live_controls::{Ground, Lit, NameCut};
@@ -554,8 +555,16 @@ impl LiveDashboard {
             return LOADING.to_lowercase();
         }
         let table = self.files_board_table();
-        if let Some(span) = table.and_then(|table| table.span.as_ref()) {
-            return format!("{AVERAGES}, {}", board_span_text(span));
+        if let Some((table, span)) = table.and_then(|table| Some((table, table.span.as_ref()?))) {
+            let when = board_span_text(span);
+            // A held second has those of the seconds the recording keeps together with it, and a
+            // range those of the part of it that has rows, which may be of any length.
+            return if table.second.is_some() {
+                let kept = seconds_text(span.end - span.start);
+                format!("{kept} {AVERAGES}, {when}")
+            } else {
+                format!("{AVERAGES}, {when}")
+            };
         }
 
         // A second held stands there even where the recording keeps no row of it.
@@ -999,14 +1008,19 @@ fn rows_fade_drawn() -> Div {
         ))
 }
 
-/// What of `note` fits in `room`: all of it, else its first word where the rest only says of when,
-/// which the bar over the page gives too, else nothing, since a note cut short says nothing.
+/// What of `note` fits in `room`: all of it, else what it says before the time, which the bar over
+/// the page gives too, else that it is averages, else nothing, since a note cut short says nothing.
 fn note_fits(note: String, room: f32) -> Option<String> {
-    if text_width(&note, BOARD_TEXT_SIZE) <= room {
+    let fits = |said: &str| text_width(said, BOARD_TEXT_SIZE) <= room;
+    if fits(&note) {
         return Some(note);
     }
-    let averages = note.contains(AVERAGES).then_some(AVERAGES)?;
-    (text_width(averages, BOARD_TEXT_SIZE) <= room).then(|| averages.to_owned())
+    let untimed = note
+        .split(", ")
+        .next()
+        .filter(|_| note.contains(AVERAGES))?;
+    let said = [untimed, AVERAGES].into_iter().find(|said| fits(said))?;
+    Some(said.to_owned())
 }
 
 fn list_title(list: TableList) -> &'static str {

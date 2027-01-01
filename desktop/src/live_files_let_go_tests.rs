@@ -397,6 +397,8 @@ fn a_second_held_in_an_hour_let_go_shows_the_averages_of_its_ten(cx: &mut TestAp
                 let used = table.apps.iter();
                 let used = used.map(|app| app.processor_percent.map(rounded));
                 assert_eq!(used.collect::<Vec<_>>(), [Some(45.0)]);
+                let note = format!("10 s averages, {}", board_span_text(&span));
+                assert_eq!(page.board_table_note(), note);
                 assert_eq!(fact_said(page, "Memory pressure"), "warning");
                 assert_eq!(fact_said(page, "Thermal state"), "fair");
             });
