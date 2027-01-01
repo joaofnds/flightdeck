@@ -1312,7 +1312,7 @@ version before it could delete the files of another magic and build them again.
   since, so the read takes the hours left. Otherwise a week would show hours that no shorter range
   can, as on 2026-12-26, when a day's file held half an hour the recording had deleted. A recording
   begins so in a day whose first hour or minute file is later than midnight and that no other day
-  comes before. Verify the tick counts and
+  with a file comes before. Verify the tick counts and
   the identity of each peak before accepting the result. A failed
   attempt contributes no values or App totals. Its children can still supply them.
 - **Hours without a file.** At spans longer than a minute, the reader adds up the minutes of an hour

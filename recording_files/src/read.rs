@@ -1645,27 +1645,8 @@ impl Reader {
         minutes_end: u64,
         stamp_kept_min: u64,
     ) -> Result<Option<u64>, ReadError> {
-        let mut days = Vec::new();
-        self.listing
-            .list(root, DAY_DIRECTORIES_MAX, |name| {
-                if let Ok(day) = day_of_date(name) {
-                    days.push(day);
-                }
-            })
-            .map_err(|error| ReadError::of(&error))?;
-        days.sort_unstable_by_key(|&day| Reverse(day));
-
-        for wall_day in days {
-            self.owner.check()?;
-            let day = match day_opened(root, wall_day) {
-                Ok(Some(day)) => day,
-                // Retention deleted the day since the listing, or a link stands under its name,
-                // which a read draws as a gap.
-                Ok(None) | Err(ReadError::Refused) => continue,
-                Err(error) => return Err(error),
-            };
-
-            let (names, _, _) = self.days_listed_names(&day, wall_day)?;
+        for wall_day in self.days_held(root)? {
+            let names = self.days_held_names(root, wall_day)?;
             let newest = names
                 .iter()
                 .filter_map(|name| match *name {
@@ -1680,6 +1661,38 @@ impl Reader {
             }
         }
         Ok(None)
+    }
+
+    /// The wall days that have a day directory in `root`, newest first.
+    fn days_held(&mut self, root: &Directory) -> Result<Vec<u64>, ReadError> {
+        let mut days = Vec::new();
+        self.listing
+            .list(root, DAY_DIRECTORIES_MAX, |name| {
+                if let Ok(day) = day_of_date(name) {
+                    days.push(day);
+                }
+            })
+            .map_err(|error| ReadError::of(&error))?;
+        days.sort_unstable_by_key(|&day| Reverse(day));
+        Ok(days)
+    }
+
+    /// The files of wall day `wall_day`, whose directory a listing of `root` found.
+    fn days_held_names(
+        &mut self,
+        root: &Directory,
+        wall_day: u64,
+    ) -> Result<Vec<FileName>, ReadError> {
+        self.owner.check()?;
+        let day = match day_opened(root, wall_day) {
+            Ok(Some(day)) => day,
+            // Retention deleted the day since the listing, or a link stands under its name, which
+            // a read draws as a gap.
+            Ok(None) | Err(ReadError::Refused) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let (names, _, _) = self.days_listed_names(&day, wall_day)?;
+        Ok(names)
     }
 
     /// The files the reader has opened since it was made.
@@ -2131,7 +2144,7 @@ impl Reader {
                     listed: &names,
                     inodes: &inodes,
                     last: listing == DAY_LISTINGS,
-                    first_hour: days_listed_first_hour(root, wall_day, &names)?,
+                    first_hour: self.days_listed_first_hour(root, wall_day, &names)?,
                 };
                 if listed(self, &listing)? {
                     break;
@@ -2139,6 +2152,37 @@ impl Reader {
             }
         }
         Ok(refused)
+    }
+
+    /// The wall hour the recording in `root` begins in, where that is in wall day `wall_day`, whose
+    /// directory holds the files `names`, and the day's first hour otherwise. The retention period
+    /// lets go of the oldest hour first, so a day that lost its first hours to it is the oldest
+    /// that holds a file. A day left with its own file alone lost its hours another way, and the
+    /// file is all there is of them.
+    fn days_listed_first_hour(
+        &mut self,
+        root: &Directory,
+        wall_day: u64,
+        names: &[FileName],
+    ) -> Result<u64, ReadError> {
+        let midnight = wall_day.strict_mul(24);
+        let hours = names.iter().filter_map(|name| match *name {
+            FileName::Hour { wall_hour, .. } => Some(wall_hour),
+            FileName::Minute { wall_minute, .. } => Some(wall_minute / 60), // floors to its hour
+            _ => None,
+        });
+        let first = hours.min().unwrap_or(midnight);
+        let day_file = |name: &FileName| matches!(name, FileName::Day { .. });
+        if first == midnight || !names.iter().any(day_file) {
+            return Ok(midnight);
+        }
+
+        for earlier in self.days_held(root)? {
+            if earlier < wall_day && !self.days_held_names(root, earlier)?.is_empty() {
+                return Ok(midnight);
+            }
+        }
+        Ok(first)
     }
 
     /// Adds to `sealed` each minute file of `listing` that `plan` takes and `sealed` does not have,
@@ -2572,34 +2616,6 @@ fn day_opened(root: &Directory, wall_day: u64) -> Result<Option<Directory>, Read
             io::ErrorKind::InvalidData => Err(ReadError::Refused),
             _ => Err(ReadError::of(&error)),
         },
-    }
-}
-
-/// The wall hour the recording in `root` begins in, where that is in wall day `wall_day`, whose
-/// directory holds the files `names`, and the day's first hour otherwise. The retention period lets
-/// go of the oldest hour first, so a day that lost its first hours to it has no day before it. A
-/// day left with its own file alone lost its hours another way, and the file is all there is of
-/// them.
-fn days_listed_first_hour(
-    root: &Directory,
-    wall_day: u64,
-    names: &[FileName],
-) -> Result<u64, ReadError> {
-    let midnight = wall_day.strict_mul(24);
-    let hours = names.iter().filter_map(|name| match *name {
-        FileName::Hour { wall_hour, .. } => Some(wall_hour),
-        FileName::Minute { wall_minute, .. } => Some(wall_minute / 60), // floors to its hour
-        _ => None,
-    });
-    let first = hours.min().unwrap_or(midnight);
-    let day_file = |name: &FileName| matches!(name, FileName::Day { .. });
-    if first == midnight || !names.iter().any(day_file) {
-        return Ok(midnight);
-    }
-    match day_opened(root, wall_day.saturating_sub(1)) {
-        Ok(None) => Ok(first),
-        Ok(Some(_)) | Err(ReadError::Refused) => Ok(midnight),
-        Err(error) => Err(error),
     }
 }
 

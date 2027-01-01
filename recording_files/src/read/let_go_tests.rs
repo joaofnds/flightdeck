@@ -243,17 +243,63 @@ fn a_longer_period_brings_back_no_hour_the_shorter_one_let_go_of() {
 }
 
 #[test]
-fn an_hour_lost_after_the_recordings_first_day_is_drawn_from_its_days_file() {
-    // Goal: an hour whose file is lost stays on a chart for as long as the day's file holds it.
-    // Method: lose the first hour of a day that another day comes before, and read its spans.
-    let scratch = Scratch::new("let-go-lost");
+fn a_directory_left_with_no_reading_brings_back_no_hour_let_go() {
+    // Goal: an hour the recording deleted stays off a chart of a week whatever else its directory
+    // holds.
+    // Method: let go of a day's first hour, leave the day before a directory the recorder could not
+    // empty, keep readings for a week, and read both hours.
+    let scratch = Scratch::new("let-go-directory");
     let (path, _mac, _process) = first_hour_let_go(&scratch.0);
     period_set(&path, 7 * DAY);
-    std::fs::create_dir(path.join("2026-11-30")).unwrap();
+    let before = path.join("2026-11-30");
+    std::fs::create_dir(&before).unwrap();
+    std::fs::write(before.join(".DS_Store"), b"Finder").unwrap();
 
     let points = read(&path, Level::Hour, RANGE.start..RANGE.start + 2 * HOUR);
 
+    assert_eq!(seconds_drawn(&points), [RANGE.start + HOUR]);
+}
+
+#[test]
+fn an_hour_lost_after_a_day_with_no_reading_is_drawn_from_its_days_file() {
+    // Goal: an hour whose file is lost stays on a chart for as long as the day's file holds it,
+    // though the Mac was off all of the day before.
+    // Method: record a run two days before another, lose the first hour of the later one's day, and
+    // read its spans.
+    let scratch = Scratch::new("let-go-lost");
+    let (path, mut mac, mut process) = appended_run(&scratch.0, START - 2 * DAY, 30);
+    period_set(&path, 7 * DAY);
+    process.appender.close();
+    passes(&mut process, &mac, 1);
+    drop(process);
+    mac.wait(2 * DAY - 30);
+    let mut process = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
+    let mut second = crate::second::Second::new();
+    for tick in 0..150 {
+        super::tests::cpu_second_at(&mut second, &mac, tick);
+        second.machine.push(super::gaps_tests::wired(tick));
+        process.append(&second);
+        mac.wait(1);
+    }
+    process.appender.close();
+    mac.wait(2 * DAY);
+    passes(&mut process, &mac, 6);
+    hour_lost(&path, START / HOUR);
+
+    let points = read(&path, Level::Hour, RANGE.start..RANGE.start + 2 * HOUR);
+
+    assert!(!path.join("2026-11-30").exists());
     assert_eq!(seconds_drawn(&points), [RANGE.start, RANGE.start + HOUR]);
+    assert!(!points.incomplete());
+}
+
+/// Deletes the file of wall hour `lost` of the recording at `path`, which its period keeps.
+fn hour_lost(path: &Path, lost: u64) {
+    let hour = |name: &FileName| match *name {
+        FileName::Hour { wall_hour, .. } => wall_hour == lost,
+        _ => false,
+    };
+    std::fs::remove_file(file_named(path, hour)).unwrap();
 }
 
 #[test]
@@ -265,11 +311,7 @@ fn a_day_that_lost_every_hour_is_drawn_from_its_file() {
     mac.wait(2 * DAY);
     passes(&mut process, &mac, 4);
     for lost in [START / HOUR, START / HOUR + 1] {
-        let hour = |name: &FileName| match *name {
-            FileName::Hour { wall_hour, .. } => wall_hour == lost,
-            _ => false,
-        };
-        std::fs::remove_file(file_named(&path, hour)).unwrap();
+        hour_lost(&path, lost);
     }
 
     let points = read(&path, Level::Hour, RANGE.start..RANGE.start + 2 * HOUR);
