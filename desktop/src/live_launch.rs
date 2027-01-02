@@ -241,6 +241,12 @@ fn run_install(installed: Installed, cx: &mut App) {
         reopening,
         returning,
     } = installed;
+    // A Quit runs what is installed here in this order, and ending the recorder, below, waits for
+    // its process. The watcher ends first, so an app killed during that wait stays quit.
+    if let Some(returning) = &returning {
+        crate::relaunch::install(returning, cx);
+    }
+    run_install_login();
     cx.set_global(app_nap::AppNapExemption::begin());
     cx.set_global(MacMotion {
         reduced: || {
@@ -268,9 +274,16 @@ fn run_install(installed: Installed, cx: &mut App) {
         })
         .detach();
     }
-    if let Some(returning) = &returning {
-        crate::relaunch::install(returning, cx);
-    }
+}
+
+/// Has macOS leave the app closed at a login. macOS otherwise opens again every app that ran when
+/// the user logged out, while they keep "Reopen windows when logging back in" on, and the user
+/// wants no recording they did not open.
+fn run_install_login() {
+    let Some(main) = objc2::MainThreadMarker::new() else {
+        unreachable!("GPUI runs the app's start on the main thread");
+    };
+    objc2_app_kit::NSApplication::sharedApplication(main).disableRelaunchOnLogin();
 }
 
 /// What the window opens on.
