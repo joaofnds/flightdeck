@@ -277,6 +277,10 @@ neither and never comes back. What follows is decided once, from the arguments:
 Opening the app while it runs starts no process: Launch Services sends the app a reopen event,
 which shows its window.
 
+Every start tells AppKit, with `disableRelaunchOnLogin`, to leave the app closed at the next login.
+macOS otherwise opens again each app that ran at the logout, while the user keeps "Reopen windows
+when logging back in" on. No check reads this, since it takes a logout.
+
 **Coming back after a crash.** macOS starts an app again only at a login. So the app starts a
 watcher, its own executable run with `--relaunch`, the bundle's path and the arguments of the start
 that comes back. The watcher reads a pipe that only the app holds the other end of, which ends when
@@ -287,19 +291,23 @@ may still list the one that ended and would hand the open to it. Chromium's rela
 Sparkle's Autoupdate wait for their app's end from a helper in the same way.
 
 An app that ran less than ten seconds stays down, since it crashed as it started and would again,
-so a failing start never loops. launchd holds a job's restart back by the same ten seconds. At a
-Quit the app ends the watcher before it exits. SIGTERM, which `kill` and a shutdown send, quits the
-app as a Quit does. Its handler only writes to a pipe that the main run loop reads, and a handler,
-unlike an ignored signal, is reset at an exec, so the helpers the app starts still end on SIGTERM.
-A signal the app cannot handle, such as SIGKILL, brings it back as a crash does.
+so a failing start never loops. launchd holds a job's restart back by the same ten seconds. An app
+that crashes later than that comes back every time, as a launchd job does, with no bound on the
+count. At a Quit the app ends the watcher first, before it waits for the recorder to end, so an app
+killed during that wait stays quit. SIGTERM, which `kill` and a shutdown send, quits the app as a
+Quit does. Its handler only writes to a pipe that the main run loop reads, and a handler, unlike an
+ignored signal, is reset at an exec, so the helpers the app starts still end on SIGTERM. A signal
+the app cannot handle, such as SIGKILL, brings it back as a crash does.
 
 **The log.** macOS discards the standard output and error of an app Launch Services starts. A
 start from a bundle therefore points each of the two that goes to `/dev/null` at
 `~/Library/Logs/<label>.log`, which the recorder and the watcher inherit, and a start from a
 terminal keeps its output there. The app empties the log once it has passed 1 MiB, at its start and
-every minute while it runs, so the log holds at most 1 MiB and a minute's output. A start that
-fails while its output goes to the log shows a system alert with the reason, since the user would
-otherwise see an icon come and go.
+every minute while it runs, so the log holds at most 1 MiB and a minute's output. It empties only
+what it pointed at the log, so a file the user sent either output to is never emptied. A start
+that fails where nobody reads what it says shows a system alert with the reason, since the user
+would otherwise see an icon come and go: its output goes to the log, or nowhere because the log
+could not be opened. That covers arguments the app refuses and a window that cannot open.
 
 **What an earlier release left.** The releases that ran the app as a launchd job labeled it with
 the identifier and loaded it from a plist in `~/Library/Application Support/Flightdeck`. A release
@@ -310,10 +318,13 @@ still never starts the app at a login. Where it cannot, it says so in the log an
 Both folders are found in the home folder the user's account names, which is where launchd reads
 the login folder, whatever `HOME` says.
 
-That job runs the bundle's executable with `--agent`, and launchd starts it after a crash of the
-earlier app, which an update may have replaced by then. So `--agent` runs `open -n -g` on the
-bundle with `--closed` in its own place: the app macOS lists starts, and it removes the job. `open`
-exits 0, which the job's `KeepAlive` leaves stopped.
+That job runs the bundle's executable with `--agent`. launchd starts it after a crash of the
+earlier app, which an update may have replaced by then, and at a login where the login plist is
+still there. So `--agent` first deletes the login plist. Where there was one it opens nothing,
+since the app never starts at a login, which also leaves a crash of that early app down once.
+Otherwise it runs `open -n -g` on the bundle with `--closed` and waits for it: the app macOS lists
+starts, and it removes the job. The job exits 0 whatever it met and says in the log what failed,
+since its `KeepAlive` leaves a clean exit stopped and starts any other again every ten seconds.
 
 **The cask.** Homebrew runs every `uninstall` directive but `signal` on `brew upgrade` as well as
 on `brew uninstall`, and an upgrade runs the directives of the cask that installed the version it
@@ -325,7 +336,8 @@ postflight_steps do
   run "/usr/bin/xattr", args: ["-cr", "{{appdir}}/Flightdeck.app"]
 end
 
-uninstall quit: "dev.flightdeck.desktop"
+uninstall quit:   "dev.flightdeck.desktop",
+          signal: ["TERM", "dev.flightdeck.desktop"]
 
 zap trash: [
   "~/Library/Application Support/Flightdeck",
@@ -338,6 +350,9 @@ zap trash: [
 - `quit` sends the app a Quit, which ends its watcher first, so nothing brings the app back while
   Homebrew replaces or removes the bundle. Homebrew reopens after an upgrade only an app its `quit`
   found running, so an upgrade opens the new version, which records again.
+- `signal` runs after `quit`, on `brew uninstall` alone, and sends SIGTERM to an app that did not
+  answer the Quit in Homebrew's time. The app takes it as a Quit where its main thread still
+  runs, and Homebrew goes on three seconds later, whether or not the app has ended by then.
 - No step touches launchd. An upgrade from a release that ran as a job runs that release's
   directives, which unload the job and delete its plist, and the new version's first start removes
   whatever they left.
@@ -347,11 +362,14 @@ zap trash: [
 ports whose fakes keep the jobs launchd holds and the alerts shown, so the check never loads a job,
 writes the user's plists or shows an alert. `just launch-check`, which CI runs, opens a test
 build's bundle through Launch Services and reads what macOS then lists and runs: one app that
-finished launching, a closed start with no window, its window at a second open, its return after a
-kill, a Quit and a SIGTERM that stay quit, its log, and a job as an earlier release wrote it, which
-starts the app and is gone. No check shows the alert of a failed start. A plist bootstrap and
-bootout leave no launchd override: `launchctl print gui/$UID` lists the same disabled services
-before and after.
+finished launching, an open with no argument that leaves one app with its window, a closed start
+with no window, its window at a second open, its return after a kill, a Quit and a SIGTERM that
+stay quit, its log, and a job as an earlier release wrote it, which starts the app and is gone. The
+open with no argument sets `HOME` to a folder of the test's own, so it never records into the
+user's recording, which the test reads. No check opens the bundle a release ships, shows the alert
+of a failed start, quits by the Apple event that Homebrew's `quit` and a logout send, or reads
+that a Quit ends the watcher before the recorder. A plist bootstrap and bootout leave no launchd
+override: `launchctl print gui/$UID` lists the same disabled services before and after.
 
 ## Why the window does little work
 
