@@ -5,6 +5,7 @@ use gpui::{App, WindowOptions, px, size};
 
 use crate::alert::{Alerting, UserNotifications};
 use crate::app_bundle::Bundle;
+use crate::app_log::Log;
 use crate::launchd::launchctl::Launchctl;
 use crate::live_board::WINDOW_SIZE_MIN;
 use crate::live_dashboard::LiveDashboard;
@@ -59,7 +60,46 @@ pub(crate) use popover::{popover_report, popover_window};
 #[cfg(feature = "automation")]
 pub(crate) use recording_process::exited_unreaped;
 
-pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
+/// Runs the launch this process's arguments ask for. Arguments it refuses are reported as any
+/// other failed start is, so they are read only once what the app says has somewhere to go.
+pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let (log, output) = match Bundle::main()? {
+        Some(bundle) => run_bundle(&bundle),
+        None => (None, Output::Sent),
+    };
+    let ran = Options::parse().and_then(|options| run_checked(&options, log, output));
+    run_report(&ran, output, &mut UserNotifications);
+    ran
+}
+
+/// Whether anybody reads what the app says as it starts, which decides whether a start that
+/// failed is shown to the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Output {
+    /// Nobody does. macOS gave it nowhere to go, so it goes to the app's log, or nowhere where
+    /// the log could not be opened.
+    Unread,
+    /// Whoever started the app does, where they sent it, such as a terminal.
+    Sent,
+}
+
+impl Output {
+    /// What opening the app's log showed. `opened` holds a log where the output went nowhere,
+    /// none where it was sent somewhere, and an error where the output still goes nowhere.
+    fn of<Opened>(opened: &std::io::Result<Option<Opened>>) -> Self {
+        match opened {
+            Ok(None) => Self::Sent,
+            Ok(Some(_)) | Err(_) => Self::Unread,
+        }
+    }
+}
+
+/// Runs the launch `options` asks for.
+fn run_checked(
+    options: &Options,
+    log: Option<Log>,
+    output: Output,
+) -> Result<(), Box<dyn std::error::Error>> {
     if !ROUTES.iter().any(|(route, _)| *route == options.page()) {
         return Err(format!("Unknown live route {}", options.page()).into());
     }
@@ -68,36 +108,33 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
         run_refuse_automation(options)?;
     }
 
-    let logged = match Bundle::main()? {
-        Some(bundle) => run_bundle(&bundle),
-        None => false,
-    };
-    let ran = if options.closed {
-        closed::run(options, logged)
+    if options.closed {
+        closed::run(options, log, output)
     } else {
-        run_window(options, logged)
-    };
-    run_report(&ran, logged, &mut UserNotifications);
-    ran
+        run_window(options, log, output)
+    }
 }
 
-/// Readies a start from `bundle` and says whether what the app says goes to its log, which it
-/// does where macOS gave it nowhere to go. It removes the launchd job an earlier release kept
-/// its app running by, since the app macOS starts is now the app, and a job left would be a
-/// second thing macOS lists. An app that could do neither runs all the same.
-fn run_bundle(bundle: &Bundle) -> bool {
+/// Readies a start from `bundle` and gives its log where what the app says goes there, which it
+/// does where macOS gave it nowhere to go, and whether anybody reads what it says. It removes the
+/// launchd job an earlier release kept its app running by, since the app macOS starts is now the
+/// app, and a job left would be a second thing macOS lists. An app that could do neither runs
+/// all the same.
+fn run_bundle(bundle: &Bundle) -> (Option<Log>, Output) {
     let home = match crate::account::home() {
         Ok(home) => home,
         Err(error) => {
             eprintln!("Flightdeck writes no log: {error}");
-            return false;
+            return (None, Output::Unread);
         }
     };
-    let logged = match crate::app_log::open(&bundle.label, &home.join("Library/Logs")) {
-        Ok(logged) => logged,
+    let opened = crate::app_log::open(&bundle.label, &home.join("Library/Logs"));
+    let output = Output::of(&opened);
+    let log = match opened {
+        Ok(log) => log,
         Err(error) => {
             eprintln!("Flightdeck writes no log: {error}");
-            false
+            None
         }
     };
     let removed = crate::launchd::earlier_remove(
@@ -109,29 +146,39 @@ fn run_bundle(bundle: &Bundle) -> bool {
     if let Err(error) = removed {
         eprintln!("Flightdeck could not remove the launchd job an earlier release left: {error}");
     }
-    logged
+    (log, output)
 }
 
-/// Shows the user why a start failed where nothing else would: macOS discards what an app it
-/// opened prints, so where the app's output goes to its log, a start that fails ends unseen.
+/// Tells the user why a start that did not run failed.
 fn run_report(
     ran: &Result<(), Box<dyn std::error::Error>>,
-    logged: bool,
+    output: Output,
     alerting: &mut impl Alerting,
 ) {
-    let Err(error) = ran else {
-        return;
-    };
+    if let Err(error) = ran {
+        run_alert(&error.to_string(), output, alerting);
+    }
+}
 
-    if logged
-        && let Err(alerted) = alerting.notice("Flightdeck could not start", &error.to_string())
-    {
-        eprintln!("Flightdeck could not show its alert: {alerted}");
+/// Shows the user the `reason` a start failed for where nothing else would: macOS discards what
+/// an app it opened prints, so a start that fails where nobody reads it ends unseen.
+fn run_alert(reason: &str, output: Output, alerting: &mut impl Alerting) {
+    match output {
+        Output::Sent => {}
+        Output::Unread => {
+            if let Err(alerted) = alerting.notice("Flightdeck could not start", reason) {
+                eprintln!("Flightdeck could not show its alert: {alerted}");
+            }
+        }
     }
 }
 
 /// Runs the app with its window open from the start.
-fn run_window(options: &Options, logged: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn run_window(
+    options: &Options,
+    log: Option<Log>,
+    output: Output,
+) -> Result<(), Box<dyn std::error::Error>> {
     let control = control(options)?;
     let (installed, files) = prepare(options, std::env::var_os("HOME").as_deref())?;
     let controlled = control.is_some();
@@ -147,12 +194,14 @@ fn run_window(options: &Options, logged: bool) -> Result<(), Box<dyn std::error:
         application.on_reopen(background::show);
     }
     application.run(move |cx: &mut App| {
-        if logged {
-            crate::app_log::bound_keep(cx);
+        if let Some(log) = log {
+            log.bound_keep(cx);
         }
         run_install(installed, cx);
         if let Err(error) = open_window(opening, cx) {
-            eprintln!("Live window failed: {error}");
+            let reason = format!("Flightdeck could not open its window: {error}");
+            eprintln!("{reason}");
+            run_alert(&reason, output, &mut UserNotifications);
             cx.quit();
         }
     });

@@ -3,19 +3,24 @@
 
 use gpui::App;
 
-use super::{Control, Installed, background, collection, run_install};
-use crate::alert::{Alerting, UserNotifications};
+use super::{Control, Installed, Output, background, collection, run_alert, run_install};
+use crate::alert::UserNotifications;
+use crate::app_log::Log;
 use crate::performance::Options;
 
-pub(super) fn run(options: &Options, logged: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let (installed, control, application) = prepare(options)?;
+pub(super) fn run(
+    options: &Options,
+    log: Option<Log>,
+    output: Output,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (installed, control, application) = run_prepare(options)?;
 
     application.run(move |cx: &mut App| {
-        if logged {
-            crate::app_log::bound_keep(cx);
+        if let Some(log) = log {
+            log.bound_keep(cx);
         }
         run_install(installed, cx);
-        if record(cx) {
+        if run_record(output, cx) {
             super::install_control(control, cx);
         }
     });
@@ -24,7 +29,7 @@ pub(super) fn run(options: &Options, logged: bool) -> Result<(), Box<dyn std::er
 
 /// What an app with no window runs on, and the app it runs in, which opens its window when the
 /// user opens the app again.
-fn prepare(
+fn run_prepare(
     options: &Options,
 ) -> Result<(Installed, Option<Control>, gpui::Application), Box<dyn std::error::Error>> {
     let control = super::control(options)?;
@@ -44,7 +49,7 @@ fn prepare(
 
 /// Records with no window, and says whether it does. A recording that cannot tick shows the
 /// user why and quits the app.
-fn record(cx: &mut App) -> bool {
+fn run_record(output: Output, cx: &mut App) -> bool {
     let started = collection::start_recording_timer(cx, collection::start_recording_timer_ticks);
     let Err(error) = started else {
         return true;
@@ -52,10 +57,7 @@ fn record(cx: &mut App) -> bool {
 
     let reason = format!("Flightdeck cannot record without its window: {error}");
     eprintln!("{reason}");
-    let noticed = UserNotifications.notice("Flightdeck could not start", &reason);
-    if let Err(error) = noticed {
-        eprintln!("Flightdeck could not show its alert: {error}");
-    }
+    run_alert(&reason, output, &mut UserNotifications);
     cx.quit();
     false
 }

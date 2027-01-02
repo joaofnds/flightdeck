@@ -75,7 +75,10 @@ fn a_log_that_passes_its_bound_while_the_app_runs_is_emptied_at_each_interval(
         .append(true)
         .open(&path)
         .unwrap();
-    cx.update(|cx| super::bound_keep_descriptors(cx, [log.as_raw_fd()]));
+    let kept = super::Log {
+        descriptors: vec![log.as_raw_fd()],
+    };
+    cx.update(|cx| kept.bound_keep(cx));
     cx.run_until_parked();
 
     log_past_bound(&mut log);
@@ -101,11 +104,11 @@ fn output_macos_gave_nowhere_to_go_is_written_to_the_log() {
     let mut discarded = [discard().unwrap(), discard().unwrap()];
     let descriptors = [discarded[0].as_raw_fd(), discarded[1].as_raw_fd()];
 
-    let opened = super::open_descriptors(&path, descriptors).unwrap();
+    let opened = super::open_descriptors(&path, &descriptors).unwrap();
     io::Write::write_all(&mut discarded[0], b"a").unwrap();
     io::Write::write_all(&mut discarded[1], b"b").unwrap();
 
-    assert!(opened);
+    assert_eq!(opened.unwrap().descriptors, descriptors);
     assert_eq!(std::fs::read(&path).unwrap(), b"ab");
 }
 
@@ -118,12 +121,36 @@ fn output_that_goes_somewhere_is_left_where_it_goes() {
     let kept_path = folder.0.join("kept.txt");
     let mut kept = std::fs::File::create(&kept_path).unwrap();
 
-    let opened = super::open_descriptors(&path, [kept.as_raw_fd()]).unwrap();
+    let opened = super::open_descriptors(&path, &[kept.as_raw_fd()]).unwrap();
     io::Write::write_all(&mut kept, b"a").unwrap();
 
-    assert!(!opened);
+    assert!(opened.is_none());
     assert_eq!(std::fs::read(&kept_path).unwrap(), b"a");
     assert!(!path.exists());
+}
+
+#[test]
+fn a_file_the_user_sent_output_to_is_never_emptied_beside_the_log() {
+    // Goal: the app empties only its own log, so a start with one output discarded and the
+    // other sent to a file leaves that file whole, however long it is.
+    // Method: open the log over a descriptor that discards and one on a file past the bound,
+    // then bound the log.
+    let folder = Folder::new("beside-log");
+    let path = folder.0.join("app.log");
+    let kept_path = folder.0.join("kept.txt");
+    let mut kept = std::fs::File::create(&kept_path).unwrap();
+    log_past_bound(&mut kept);
+    let discarded = std::fs::File::options()
+        .write(true)
+        .open("/dev/null")
+        .unwrap();
+
+    let log = super::open_descriptors(&path, &[discarded.as_raw_fd(), kept.as_raw_fd()]);
+    let log = log.unwrap().unwrap();
+    log.bound().unwrap();
+
+    assert_eq!(log.descriptors, [discarded.as_raw_fd()]);
+    assert_eq!(std::fs::metadata(&kept_path).unwrap().len(), BYTES_MAX + 1);
 }
 
 /// Writes one byte more than the log keeps to `log`.

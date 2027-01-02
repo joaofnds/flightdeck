@@ -152,8 +152,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(recording) = read_recording()? {
         return read(&recording);
     }
-    let options = performance::Options::parse()?;
-    live_launch::run(&options)
+    live_launch::run()
 }
 
 /// Answers the commands of the standard input about the pages of `recording`, with no window.

@@ -1,6 +1,6 @@
 use std::os::unix::fs::PermissionsExt;
 
-use super::{prepare, run_report, start};
+use super::{Output, prepare, run_report, start};
 use crate::performance::Options;
 use crate::time_range::Range;
 
@@ -103,7 +103,11 @@ fn a_start_macos_made_that_failed_shows_the_user_why() {
     // Method: report a failed start of an app whose output goes to its log.
     let mut shown = Shown::default();
 
-    run_report(&Err("HOME is unavailable".into()), true, &mut shown);
+    run_report(
+        &Err("HOME is unavailable".into()),
+        Output::Unread,
+        &mut shown,
+    );
 
     assert_eq!(shown.0, ["Flightdeck could not start: HOME is unavailable"]);
 }
@@ -115,7 +119,7 @@ fn a_start_from_a_terminal_that_failed_shows_no_alert() {
     // Method: report a failed start of an app whose output goes where it was sent.
     let mut shown = Shown::default();
 
-    run_report(&Err("HOME is unavailable".into()), false, &mut shown);
+    run_report(&Err("HOME is unavailable".into()), Output::Sent, &mut shown);
 
     assert_eq!(shown.0, Vec::<String>::new());
 }
@@ -126,9 +130,33 @@ fn a_start_that_ran_shows_no_alert() {
     // Method: report a start that succeeded.
     let mut shown = Shown::default();
 
-    run_report(&Ok(()), true, &mut shown);
+    run_report(&Ok(()), Output::Unread, &mut shown);
 
     assert_eq!(shown.0, Vec::<String>::new());
+}
+
+#[test]
+fn output_that_goes_to_the_log_is_read_by_nobody() {
+    // Goal: an app macOS opened, whose output went to its log, shows why a start failed.
+    // Method: decide from an opening that gave a log.
+    assert_eq!(Output::of(&Ok(Some(()))), Output::Unread);
+}
+
+#[test]
+fn output_sent_somewhere_is_read_there() {
+    // Goal: a start from a terminal shows no alert, since its output is read there.
+    // Method: decide from an opening that found the output sent somewhere, so gave no log.
+    assert_eq!(Output::of::<()>(&Ok(None)), Output::Sent);
+}
+
+#[test]
+fn output_whose_log_could_not_be_opened_is_read_by_nobody() {
+    // Goal: an app whose log could not be opened still shows why a start failed, since what it
+    // says then goes nowhere at all.
+    // Method: decide from an opening that failed.
+    let opened = Err::<Option<()>, _>(std::io::Error::other("no log"));
+
+    assert_eq!(Output::of(&opened), Output::Unread);
 }
 
 #[test]
