@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 
 use gpui::{App, WindowOptions, px, size};
 
-use crate::agent::alert::{Alerting, UserNotifications};
-use crate::agent::bundle::Bundle;
-use crate::agent::launchctl::Launchctl;
+use crate::alert::{Alerting, UserNotifications};
+use crate::app_bundle::Bundle;
+use crate::launchd::launchctl::Launchctl;
 use crate::live_board::WINDOW_SIZE_MIN;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboards::DASHBOARDS;
@@ -86,21 +86,21 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
 /// its app running by, since the app macOS starts is now the app, and a job left would be a
 /// second thing macOS lists. An app that could do neither runs all the same.
 fn run_bundle(bundle: &Bundle) -> bool {
-    let home = match crate::agent::account_home() {
+    let home = match crate::account::home() {
         Ok(home) => home,
         Err(error) => {
             eprintln!("Flightdeck writes no log: {error}");
             return false;
         }
     };
-    let logged = match crate::agent::log_open(&bundle.label, &home.join("Library/Logs")) {
+    let logged = match crate::app_log::open(&bundle.label, &home.join("Library/Logs")) {
         Ok(logged) => logged,
         Err(error) => {
             eprintln!("Flightdeck writes no log: {error}");
             false
         }
     };
-    let removed = crate::agent::earlier_remove(
+    let removed = crate::launchd::earlier_remove(
         &bundle.label,
         &home.join("Library/Application Support/Flightdeck"),
         &home.join("Library/LaunchAgents"),
@@ -148,7 +148,7 @@ fn run_window(options: &Options, logged: bool) -> Result<(), Box<dyn std::error:
     }
     application.run(move |cx: &mut App| {
         if logged {
-            crate::agent::log_bound_keep(cx);
+            crate::app_log::bound_keep(cx);
         }
         run_install(installed, cx);
         if let Err(error) = open_window(opening, cx) {

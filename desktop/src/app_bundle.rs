@@ -8,7 +8,7 @@ use core_foundation::bundle::CFBundle;
 use core_foundation::dictionary::CFDictionary;
 use core_foundation::string::CFString;
 
-use super::Label;
+use crate::launchd::Label;
 
 /// The bundle the running app is, where it runs from one.
 #[derive(Debug)]

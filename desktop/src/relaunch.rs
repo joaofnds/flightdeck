@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use gpui::App;
 
-use crate::agent::bundle::Bundle;
+use crate::app_bundle::Bundle;
 
 #[cfg(test)]
 #[path = "relaunch_tests.rs"]
@@ -49,7 +49,7 @@ pub fn install(relaunch: &Relaunch, cx: &mut App) {
             return;
         }
     };
-    if let Err(error) = crate::agent::termination::quit_on_terminate(cx) {
+    if let Err(error) = crate::termination::quit_on_terminate(cx) {
         eprintln!("Flightdeck comes back after a SIGTERM as after a crash: {error}");
     }
     cx.on_app_quit(move |_| {

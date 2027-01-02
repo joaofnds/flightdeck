@@ -5,8 +5,12 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use super::bundle::Bundle;
 use super::{Label, Launchd, plist_path};
+use crate::app_bundle::Bundle;
+
+#[cfg(test)]
+#[path = "launchd_job_tests.rs"]
+mod tests;
 
 /// The longest plist the app reads back to compare with the one it would write. Its own is
 /// under 3 KiB with every path at `PATH_MAX`, so a longer file is another's and is replaced.

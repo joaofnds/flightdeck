@@ -18,9 +18,9 @@ use recording_files::read::Reader;
 use serde_json::{Value, json};
 
 use super::answer;
-use crate::agent::launchctl::Launchctl;
-use crate::agent::{Label, Launchd, account_home};
 use crate::bundle::{BUILD_IDENTIFIER, RELEASE_IDENTIFIER};
+use crate::launchd::launchctl::Launchctl;
+use crate::launchd::{Label, Launchd};
 
 #[path = "control_installed_arguments.rs"]
 mod arguments;
@@ -43,7 +43,7 @@ pub fn run(identity: &str) -> Result<(), String> {
 
 fn report(identifier: &str) -> Result<Value, String> {
     let label = Label::parse(identifier)?;
-    let folder = account_home()?.join("Library/Application Support/Flightdeck");
+    let folder = crate::account::home()?.join("Library/Application Support/Flightdeck");
     let held = Launchctl::new()
         .holds(&label)
         .map_err(|error| error.to_string())?;

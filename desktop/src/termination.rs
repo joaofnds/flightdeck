@@ -17,7 +17,7 @@ use core_foundation::runloop::{CFRunLoop, CFRunLoopSource, kCFRunLoopCommonModes
 use gpui::{App, Global};
 
 #[cfg(test)]
-#[path = "agent_termination_tests.rs"]
+#[path = "termination_tests.rs"]
 mod tests;
 
 /// Quits the app, from its main thread, each time the process receives SIGTERM, for as long as

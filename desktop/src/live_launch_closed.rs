@@ -4,7 +4,7 @@
 use gpui::App;
 
 use super::{Control, Installed, background, collection, run_install};
-use crate::agent::alert::{Alerting, UserNotifications};
+use crate::alert::{Alerting, UserNotifications};
 use crate::performance::Options;
 
 pub(super) fn run(options: &Options, logged: bool) -> Result<(), Box<dyn std::error::Error>> {
@@ -12,7 +12,7 @@ pub(super) fn run(options: &Options, logged: bool) -> Result<(), Box<dyn std::er
 
     application.run(move |cx: &mut App| {
         if logged {
-            crate::agent::log_bound_keep(cx);
+            crate::app_log::bound_keep(cx);
         }
         run_install(installed, cx);
         if record(cx) {

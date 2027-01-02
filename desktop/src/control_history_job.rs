@@ -2,10 +2,10 @@
 //! on other cores and at a higher clock than the app, so a trial run from a shell would measure
 //! cores the app does not run on.
 use super::{benchmark, current_time, failure};
-use crate::agent::bundle::Bundle;
-use crate::agent::job::{self, Job};
-use crate::agent::launchctl::Launchctl;
-use crate::agent::{self, Label, Launchd};
+use crate::app_bundle::Bundle;
+use crate::launchd::job::{self, Job};
+use crate::launchd::launchctl::Launchctl;
+use crate::launchd::{Label, Launchd};
 use bundle_environment::BUNDLE_ENVIRONMENT;
 use collector::benchmark::Workload;
 use collector::system::{FactText, System};
@@ -94,7 +94,7 @@ fn run_through(launchd: &mut impl Launchd, root: &Path) -> Result<String, String
         .and_then(|()| run_accept(&listener, START_LIMIT))
         .and_then(run_reply);
     eprint!("{}", run_log(root));
-    agent::unregister(&bundle.label, root, launchd)
+    crate::launchd::unregister(&bundle.label, root, launchd)
         .map_err(|error| format!("launchd kept {LABEL}: {error}, after {answered:?}"))?;
 
     answered

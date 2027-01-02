@@ -1,4 +1,7 @@
-mod agent;
+mod account;
+mod alert;
+mod app_bundle;
+mod app_log;
 mod application_menus;
 mod bundle;
 mod chart_axes;
@@ -13,6 +16,7 @@ mod diagnostics;
 mod footprint;
 mod hour_cycle;
 mod large_blocks;
+mod launchd;
 mod live_bar_control;
 mod live_board;
 mod live_board_arrange;
@@ -86,6 +90,7 @@ mod range_words;
 mod recording_strip;
 mod relaunch;
 mod render_evidence;
+mod termination;
 mod time_range;
 
 #[cfg(test)]

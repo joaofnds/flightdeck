@@ -89,7 +89,7 @@ fn a_closed_start_that_takes_commands_is_the_one_a_user_has() {
 #[derive(Default)]
 struct Shown(Vec<String>);
 
-impl crate::agent::alert::Alerting for Shown {
+impl crate::alert::Alerting for Shown {
     fn notice(&mut self, header: &str, message: &str) -> std::io::Result<()> {
         self.0.push(format!("{header}: {message}"));
         Ok(())
