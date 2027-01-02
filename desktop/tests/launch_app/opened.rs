@@ -27,6 +27,8 @@ pub struct Opened {
     /// The plist of the launchd job the test loaded, which goes, with the job, once the test lets
     /// go of it.
     job_made: Option<PathBuf>,
+    /// The folder of that plist, where the test made it, which goes with the plist.
+    job_folder_made: Option<PathBuf>,
     _alone: MutexGuard<'static, ()>,
 }
 
@@ -45,6 +47,19 @@ impl Opened {
         opened
     }
 
+    /// Opens the bundle with no argument, as a click on its icon does, so the app opens the user's
+    /// own window. The app finds the user's folder by `HOME`, which the open sets to a folder of
+    /// the test's own that `label` names, so it never records into the user's recording. An app
+    /// that came back after a crash would, so no test kills this one.
+    pub fn bare(label: &str) -> Self {
+        let opened = Self::none(label);
+
+        let mut home = std::ffi::OsString::from("HOME=");
+        home.push(&opened.folder);
+        succeeded(&opened.open().arg("--env").arg(home).output().unwrap());
+        opened
+    }
+
     /// Loads the launchd job an earlier release kept its app running by, which launchd starts
     /// at once, recording into a folder of its own that `label` names. The plist is that
     /// release's, in the folder it wrote it to, so one that is there already is somebody's.
@@ -60,7 +75,9 @@ impl Opened {
             control = opened.socket().display(),
             log = log().display(),
         );
-        std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
+        let plists = plist.parent().unwrap();
+        opened.job_folder_made = (!plists.exists()).then(|| plists.to_path_buf());
+        std::fs::create_dir_all(plists).unwrap();
         std::fs::write(&plist, text).unwrap();
         opened.job_made = Some(plist.clone());
 
@@ -94,8 +111,15 @@ impl Opened {
             folder,
             log_made: (!log.exists()).then_some(log),
             job_made: None,
+            job_folder_made: None,
             _alone: alone,
         }
+    }
+
+    /// Whether the app records in the home folder of the test's own that `bare` gave it.
+    pub fn records_in_own_home(&self) -> bool {
+        let kept = self.folder.join("Library/Application Support/Flightdeck");
+        kept.join("recording").exists()
     }
 
     /// Opens the bundle again, as a click on the icon of an app that runs does.
@@ -172,6 +196,14 @@ impl Opened {
         }
         if plist.exists() {
             std::fs::remove_file(plist).unwrap();
+        }
+        if let Some(folder) = &self.job_folder_made {
+            // What else is in the folder by now is not the test's, so the folder then stays.
+            match std::fs::remove_dir(folder) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
+                Err(error) => panic!("{} stays: {error}", folder.display()),
+            }
         }
     }
 }

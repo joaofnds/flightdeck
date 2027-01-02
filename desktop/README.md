@@ -465,10 +465,11 @@ the `--files` of the copy that runs names, or the user's own for the app a relea
 `--installed build` answers the same of a bundle a build made.
 
 `just launch-check` opens a test build's bundle as a click on its icon does and follows the app
-macOS then lists: it is one app whose launch is over, it records with no window when started
-closed, shows its window when opened again, comes back after a crash, stays quit after a Quit and
-after a SIGTERM, writes its log, and removes a job as an earlier release wrote it. It also takes a
-window to full screen and back. No other recipe runs it, since it takes the screen, and CI does. To
+macOS then lists: it is one app whose launch is over, with its window where the open named no
+argument, it records with no window when started closed, shows its window when opened again,
+comes back after a crash, stays quit after a Quit and after a SIGTERM, writes its log, and
+removes a job as an earlier release wrote it. It also takes a window to full screen and back. No
+other recipe runs it, since it takes the screen, and CI does. To
 drive such an app by hand, open the bundle with
 `open -n target/debug/Flightdeck.app --args --files PATH --control SOCKET --closed`, which a build
 with the feature accepts.

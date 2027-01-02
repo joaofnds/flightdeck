@@ -47,6 +47,28 @@ mod automation {
 
     #[test]
     #[ignore = "it opens an app through Launch Services; run it with just launch-check"]
+    fn macos_lists_an_app_opened_with_no_argument_once_with_its_window() {
+        // Goal: a click on the icon, which names no argument, leaves one Flightdeck, which
+        // finished launching and shows the user's window. An app that handed that open to another
+        // process left two, one of them bouncing in the Dock.
+        // Method: open the bundle with no argument, on a home folder of the test's own, and read
+        // what Launch Services lists once the window is up and the app records in that folder.
+        let app = Opened::bare("bare");
+
+        let seen = seen_once("its window opens and it records in its own home", |seen| {
+            seen.windows() == 1 && seen.listed()[0]["ready"] == true && app.records_in_own_home()
+        });
+
+        let pid = seen.pid().unwrap();
+        assert!(app.records_in_own_home());
+        assert_eq!(
+            seen.listed(),
+            &json!([{"pid": pid, "ready": true, "exited": false}])
+        );
+    }
+
+    #[test]
+    #[ignore = "it opens an app through Launch Services; run it with just launch-check"]
     fn an_app_started_closed_records_with_no_window() {
         // Goal: an app that comes back after a crash takes no window the user did not ask for.
         // Method: start the app closed and count its windows once it records.
@@ -141,8 +163,8 @@ mod automation {
     #[test]
     #[ignore = "it opens an app through Launch Services; run it with just launch-check"]
     fn an_app_told_to_end_stays_quit() {
-        // Goal: SIGTERM, which `kill` and a shutdown send, ends Flightdeck as a Quit does, with
-        // its recording sealed and no app coming back.
+        // Goal: SIGTERM, which `kill` and a shutdown send, ends Flightdeck as a Quit does, with no
+        // app coming back.
         // Method: send the signal and look for an app after the time one takes to come back.
         let _app = Opened::closed("end");
         let started = seen_once("it records", Seen::records);
