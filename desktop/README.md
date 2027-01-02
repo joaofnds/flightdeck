@@ -459,16 +459,19 @@ process, its version and the size of each window on the desktop that shows now, 
 none runs. `listed` names each entry Launch Services keeps of it, which is what the Dock shows an
 icon for: its process, whether it told macOS its launch is over under `ready`, until which its icon
 bounces, and under `exited` whether the process is gone while macOS keeps the entry for a launchd
-job it loaded. `launchd_holds` says whether launchd has its agent, and `recording` gives the age of the
-newest second in what the app records: the files the `--files` of the copy that runs names, or the
-user's own for the app a release ships. `--installed build` answers the same of a bundle a build
-made.
+job it loaded. `launchd_holds` says whether launchd has the job an earlier release kept its app
+running by, and `recording` gives the age of the newest second in what the app records: the files
+the `--files` of the copy that runs names, or the user's own for the app a release ships.
+`--installed build` answers the same of a bundle a build made.
 
-`just agent-check` follows a test build's agent through its life on the real launchd: it records with
-no window, comes back after a crash, stays quit after a Quit until the bundle is opened, and is gone
-once unregistered. It also takes a window to full screen and back. No other recipe runs it, since it
-takes the screen, and CI does. To drive such an agent by hand, register it with
-`--files PATH --control SOCKET`, which a build with the feature accepts.
+`just launch-check` opens a test build's bundle as a click on its icon does and follows the app
+macOS then lists: it is one app whose launch is over, it records with no window when started
+closed, shows its window when opened again, comes back after a crash, stays quit after a Quit and
+after a SIGTERM, writes its log, and removes a job as an earlier release wrote it. It also takes a
+window to full screen and back. No other recipe runs it, since it takes the screen, and CI does. To
+drive such an app by hand, open the bundle with
+`open -n target/debug/Flightdeck.app --args --files PATH --control SOCKET --closed`, which a build
+with the feature accepts.
 
 A driven window records the live Mac, whose readings differ on every run. Where a check must
 name the readings it expects, write a recording that states them and open it by command.
@@ -740,12 +743,11 @@ binaries, run `target/release/flightctl --descriptor-trial cpu --command page`.
 The short `cpu-smoke` variant runs in `just descriptor-check`, reaches
 300,000 events at tick 9 and always reports `verdict: smoke`.
 
-The trial runs as a job of launchd labeled `dev.flightdeck.trial`, from the plist
-the app's own agent has, since macOS runs a program started from a shell on
-other cores. The command waits for the job, prints its reply and removes it.
-It needs you logged in on the Mac's own screen, and an M5 Pro, whose clocks
-the limits count by. It refuses to start beside the job of another run. A run
-stopped early leaves its job measuring, and in launchd after that, until
+The trial runs as a job of launchd labeled `dev.flightdeck.trial`, since macOS
+runs a program started from a shell on other cores. The command waits for the
+job, prints its reply and removes it. It needs you logged in on the Mac's own
+screen, and an M5 Pro, whose clocks the limits count by. It refuses to start
+beside the job of another run. A run stopped early leaves its job measuring, and in launchd after that, until
 `launchctl bootout gui/$(id -u)/dev.flightdeck.trial` removes it. The smoke
 variant runs in place.
 
@@ -1072,12 +1074,11 @@ it holds, and kills it and the programs it started if it has not exited within f
 launch with `--files` quits with its last window, unless a control socket drives it, since `show`
 then opens the window again.
 
-The app runs as a launch agent, which a release registers at any open and which never starts at
-login. A test build's
-agent runs only once `just agent-register /absolute/path/to/scratch-files` registers it,
-recording into files of its own under the build's identity, and `just agent-unregister` removes
-it.
-[Running as a launch agent](../docs/architecture.md#running-as-a-launch-agent)
+The process macOS starts from the bundle is the app, which comes back with its window closed after
+a crash and never starts at login. No launchd job runs it, and a start removes the job an earlier
+release left. A test build's bundle carries the build's own identity, so opening it never reaches
+the installed app.
+[Running as the app macOS opens](../docs/architecture.md#running-as-the-app-macos-opens)
 gives the design.
 
 A GUI never signals a process it did not start.

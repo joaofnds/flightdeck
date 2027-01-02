@@ -69,9 +69,9 @@ another protocol, from a process of another build, ends that process. A Quit ask
 to stop with SIGTERM, so it seals its last file, and kills its process group if it has not
 exited within five seconds.
 
-Both the foreground app and the agent [prepare the same recording](../desktop/src/live_launch.rs).
-The collector opens it under an exclusive writer lock. Its retention period governs that
-directory alone. Startup never searches for other recordings to stop, import or delete.
+An app with its window open and one started closed
+[prepare the same recording](../desktop/src/live_launch.rs). The collector opens it under an
+exclusive writer lock. Its retention period governs that directory alone. Startup never searches for other recordings to stop, import or delete.
 
 | Part | Responsibility | Starting point |
 | --- | --- | --- |
@@ -230,40 +230,25 @@ the words and offers the retry that a stopped recording waits for. A reading tha
 an old file that could not be deleted cost no second, so the popover tells of them and the item bears
 no sign.
 
-## Running as a launch agent
+## Running as the app macOS opens
 
-launchd keeps the app running, and the app keeps collection running. The app runs from the user's
-open until a Quit, with its window closed too, and launchd starts it again after a crash. A Quit
-stays a Quit, and the app never starts at login or after a restart, since the user wants no
-recording they did not open. The route is the one
-[the trial](recording-research.md#running-as-a-launch-agent) chose: the app writes its own plist
-and loads it with `launchctl bootstrap`, which needs no signature and survives an upgrade. The
-plist goes to `~/Library/Application Support/Flightdeck`, never to `~/Library/LaunchAgents`, whose
-plists launchd loads at every login (`man launchd`). A job loaded from elsewhere lasts until the
-login session ends. Every launch that acts on the agent deletes the label's plist from
-`~/Library/LaunchAgents`, where an earlier release wrote it.
+The process macOS starts from the bundle is the app. It opens the window, keeps collection running
+and stays in the menu bar with its window closed, from the user's open until a Quit. After a crash
+it comes back with its window closed. A Quit stays a Quit, and the app never starts at login or
+after a restart, since the user wants no recording they did not open.
+
+No launchd job keeps it running. Launch Services lists the process it starts as the app, and the
+Dock bounces that process's icon until it says that its launch is over. An earlier release had
+that process load a launchd job and exit, so macOS listed two Flightdecks, one of them an icon
+that went on bouncing, as [the trial](recording-research.md#running-as-a-launch-agent) records.
 
 **Which bundle is the user's app.** A bundle's identifier is who it is to macOS: Launch Services
 routes an open to a running app of the same identifier, defaults keep a domain per identifier,
-and the agent's label is the identifier. Only the bundle a release ships carries the release
+and the app's log is named for it. Only the bundle a release ships carries the release
 identifier, `dev.flightdeck.desktop`. CI's desktop job packages it with `--bundle --release`, a
 test build refuses to, and the release workflow checks it with `--bundle --check --release`.
 Every other bundle carries `dev.flightdeck.desktop.build`, so a build never shadows the
-installed app nor takes over its agent.
-
-**The agent's plist.** It names the bundle's executable by its absolute path with `--agent`. It
-carries the bundle's `LSEnvironment` as its `EnvironmentVariables`, since launchd applies no
-`LSEnvironment`. It sends the agent's output to `~/Library/Logs/<label>.log`, which the agent
-empties once it has passed 1 MiB, at its start and every minute while it runs, so the log holds at
-most 1 MiB and a minute's output. It sets `RunAtLoad`, `KeepAlive` with `SuccessfulExit` false,
-`LimitLoadToSessionType` Aqua, `ProcessType` Interactive, and `AbandonProcessGroup`, since launchd
-kills what is left of a job's process group when the job ends, which would cut short a helper
-still sealing what it holds. The agent ends its helpers itself: the recording process leads a
-group of its own and the app ends it at its quit. Paths in the plist are absolute, since launchd
-starts the agent in `/`, and hold no control character, which XML forbids or rewrites. A
-registration may name files with `--files PATH`, so an agent under a check never records into the
-user's own, and in a build that takes commands also `--control SOCKET`, by which the check drives
-it.
+installed app nor writes into its log.
 
 **What the bundle asks of macOS's allocator.** `Info.plist` sets `MallocSpaceEfficient` in
 `LSEnvironment`, so the allocator gives the pages of freed small blocks back at once. Otherwise
@@ -275,94 +260,72 @@ side on an M5 Pro it held 3 to 4 MB less with it, 24 where it held 28, and used 
 2.6% of a core. `flightctl --start` and `just r7` set it as well, since Launch Services sets nothing
 for an app started from outside a bundle, so what they measure holds for the shipped app.
 
-**What a launch does.** A launch is decided once, from what it asks of the agent, whether it
-named any argument, and whether it runs from a bundle:
+**What a start does.** A start from a bundle first sends what it says to its log and removes what
+an earlier release left for launchd, both described below. A start from outside a bundle does
+neither and never comes back. What follows is decided once, from the arguments:
 
-- `--agent` runs as the agent, `--agent-register` registers it and exits, and
-  `--agent-unregister` undoes it and exits. Each is given alone, or the first two with
-  `--files PATH` and `--control SOCKET`.
-- A launch that named no argument, as an open from Finder or the Dock does, hands over to the
-  agent.
-- Every other launch runs in place, as before there was an agent, and leaves the agent as it
-  was. That covers a launch from outside a bundle and one that asks for files, a page, a range
-  or a timed run, which the agent's window would not show.
+- A launch that named no argument, as an open from Finder or the Dock does, opens the user's own
+  window, and comes back after a crash.
+- `--closed` starts with no window and no Dock icon, the menu bar item standing, and records as the
+  app always does, on a timer of its own until the first window's takes over. It opens its window
+  on a reopen and from the menu bar item. It is the start the app comes back by, and it comes back
+  after a crash too. A check names its files with `--files PATH`, so it never records into the
+  user's own, and in a build that takes commands drives it through `--control SOCKET`.
+- Every other launch, one that asks for files, a page, a range or a timed run, opens its window
+  and does not come back, since the app that came back would not show what it asked for.
 
-**Registering.** launchd reads a plist only at bootstrap, so the plist on disk is what launchd
-runs only while the file never changes under a loaded job. Registering therefore writes the
-plist only while launchd holds no job of the label:
+Opening the app while it runs starts no process: Launch Services sends the app a reopen event,
+which shows its window.
 
-- where launchd holds the job and the plist on disk is the one wanted, it kickstarts it, which
-  starts a stopped job and leaves a running one alone;
-- where launchd holds the job and the plist differs, it boots the job out, writes the plist and
-  bootstraps it;
-- where launchd holds no job, it writes the plist where it differs and bootstraps it.
+**Coming back after a crash.** macOS starts an app again only at a login. So the app starts a
+watcher, its own executable run with `--relaunch`, the bundle's path and the arguments of the start
+that comes back. The watcher reads a pipe that only the app holds the other end of, which ends when
+the app does, however it ends. It then runs `/usr/bin/open -n -g` on the bundle in its own place,
+so Launch Services starts the app that comes back, closed and behind whatever has the screen, and
+macOS lists it as it lists an app the user opened. `-n` asks for a new app, since Launch Services
+may still list the one that ended and would hand the open to it. Chromium's relauncher and
+Sparkle's Autoupdate wait for their app's end from a helper in the same way.
 
-A bootout that fails leaves the old plist, so the next registration sees the difference again,
-and a failure after the bootout leaves no job, which the next registration bootstraps. From any
-interruption, the next registration ends with launchd running the agent asked for. The plist is
-written through a file of the process's own, created anew and never through a link, renamed over
-it and kept with a sync of the directory. A registration that meets another's load of the same
-plist succeeds. Both folders are found in the home folder the user's account names, which is
-where launchd reads the login folder, whatever `HOME` says.
+An app that ran less than ten seconds stays down, since it crashed as it started and would again,
+so a failing start never loops. launchd holds a job's restart back by the same ten seconds. At a
+Quit the app ends the watcher before it exits. SIGTERM, which `kill` and a shutdown send, quits the
+app as a Quit does. Its handler only writes to a pipe that the main run loop reads, and a handler,
+unlike an ignored signal, is reset at an exec, so the helpers the app starts still end on SIGTERM.
+A signal the app cannot handle, such as SIGKILL, brings it back as a crash does.
 
-**Handing over.** Opening the app while the agent runs starts no process: Launch Services sends
-the agent a reopen event, which shows its window. Otherwise the opened app brings the agent up:
+**The log.** macOS discards the standard output and error of an app Launch Services starts. A
+start from a bundle therefore points each of the two that goes to `/dev/null` at
+`~/Library/Logs/<label>.log`, which the recorder and the watcher inherit, and a start from a
+terminal keeps its output there. The app empties the log once it has passed 1 MiB, at its start and
+every minute while it runs, so the log holds at most 1 MiB and a minute's output. A start that
+fails while its output goes to the log shows a system alert with the reason, since the user would
+otherwise see an icon come and go.
 
-- The release's agent is registered at any open, so a first open after a drag install makes the
-  app an agent with no installer.
-- Another identity's agent is only started where it was registered on request, with `just
-  agent-register` or `--agent-register`, so opening a build never leaves a job nobody asked
-  for. Where none is registered, the build runs in place.
-- Where the agent cannot be brought up, the launch runs in place with the reason on its standard
-  error, so the user still gets a window.
+**What an earlier release left.** The releases that ran the app as a launchd job labeled it with
+the identifier and loaded it from a plist in `~/Library/Application Support/Flightdeck`. A release
+before those wrote the plist to `~/Library/LaunchAgents`, whose plists launchd loads at every
+login (`man launchd`). Every start from a bundle deletes the login plist, boots the job out where
+launchd holds it and deletes the other plist, in that order, so a job launchd will not unload
+still never starts the app at a login. Where it cannot, it says so in the log and the app runs.
+Both folders are found in the home folder the user's account names, which is where launchd reads
+the login folder, whatever `HOME` says.
 
-The opened app then posts the distributed notification `<label>.show` every 100 ms for at most
-30 s. The agent replies `<label>.shown` once its window is up, and the opened app exits. Where the
-window could not open, the agent shows a system alert with the reason and replies
-`<label>.failed`, and the opened app exits with the reason. Where no reply comes, the opened app
-shows an alert naming the agent's log. Any process of the user can post these notifications,
-which can only bring the window forward or end an open early.
+That job runs the bundle's executable with `--agent`, and launchd starts it after a crash of the
+earlier app, which an update may have replaced by then. So `--agent` runs `open -n -g` on the
+bundle with `--closed` in its own place: the app macOS lists starts, and it removes the job. `open`
+exits 0, which the job's `KeepAlive` leaves stopped.
 
-**The agent.** `--agent` runs the user's own window with no Dock icon and no window, the menu bar
-item standing, and records as the app always does, on a timer of its own until the first window's
-takes over. It opens its window on a reopen, from the menu bar item and on
-`<label>.show`. A Quit exits with status 0, which `KeepAlive` leaves stopped. SIGTERM, which
-launchd sends a job it stops at a bootout or a logout, quits the agent as a Quit does. Its handler
-only writes to a pipe that the main run loop reads, and a handler, unlike an ignored signal, is
-reset at an exec, so the helpers the agent starts still end on SIGTERM. An agent that cannot
-start shows a system alert with the reason and Quit, which exits 0 and stays stopped, or Try
-Again, which exits 1 for launchd to start it again once its 10 s throttle has passed. So a failing
-start never loops unseen.
-
-**Removing it.** `--agent-unregister` boots the job out and deletes its plist, and does nothing
-where neither is there. Its log stays until a `zap`.
-
-**The switch's cask.** Homebrew runs every `uninstall` directive but `signal` on `brew upgrade`
-as well as on `brew uninstall`, and a failed postflight fails the install and reverts the app.
-So no step may need the app's executable, which a user may have deleted. The release writes these
-steps, read against Homebrew 7.0.15's `install_steps.rb`, `cask/artifact/abstract_uninstall.rb`
-and `cask/upgrade.rb`:
+**The cask.** Homebrew runs every `uninstall` directive but `signal` on `brew upgrade` as well as
+on `brew uninstall`, and an upgrade runs the directives of the cask that installed the version it
+replaces. The release writes these steps, read against Homebrew 7.0.15's `install_steps.rb`,
+`cask/artifact/abstract_uninstall.rb` and `cask/upgrade.rb`:
 
 ```ruby
 postflight_steps do
   run "/usr/bin/xattr", args: ["-cr", "{{appdir}}/Flightdeck.app"]
 end
 
-uninstall early_script: {
-            executable:   "/bin/rm",
-            args:         [
-              "-f",
-              "#{Dir.home}/Library/Application Support/Flightdeck/dev.flightdeck.desktop.plist",
-              "#{Dir.home}/Library/LaunchAgents/dev.flightdeck.desktop.plist",
-            ],
-            must_succeed: false,
-          },
-          quit:         "dev.flightdeck.desktop",
-          script:       {
-            executable:   "/bin/launchctl",
-            args:         ["bootout", "gui/#{Process.uid}/dev.flightdeck.desktop"],
-            must_succeed: false,
-          }
+uninstall quit: "dev.flightdeck.desktop"
 
 zap trash: [
   "~/Library/Application Support/Flightdeck",
@@ -372,39 +335,23 @@ zap trash: [
 ]
 ```
 
-- An install starts no agent, and the user's first open registers it, as after a drag install.
-  Homebrew runs `postflight_steps` under `sandbox-exec` with `(deny mach-lookup)` and
-  `(deny lsopen)`, so a step can neither load a job, where `launchctl bootstrap` fails with
-  `5: Input/output error`, nor open the app. The `postflight` block runs outside the sandbox, but
-  Homebrew deprecates it in favour of `postflight_steps`.
-- `quit` runs before the bootout, so it finds the agent running, and the Quit it sends exits 0,
-  which `KeepAlive` leaves stopped. Homebrew reopens after an upgrade only an app its `quit` found
-  running, so an upgrade opens the new version, whose open registers the agent again and shows its
-  window. A bootout before `quit` would leave `quit` to find the agent only while launchd's
-  SIGTERM is still ending it, so the reopen would depend on that race.
-- `early_script` deletes the plist, and the one an earlier release left where launchd loads it
-  at login, and `script` unloads the stopped job, so an uninstall leaves nothing for launchd to
-  start.
-- Both uninstall scripts run programs every Mac has, with `must_succeed: false`, so neither a
-  deleted app nor a missing session fails an uninstall or an upgrade. `uninstall delete:` would
-  run `rm` through `sudo`, and `uninstall trash:` would move the plist to the user's Trash at
-  every upgrade.
-- There is no `uninstall launchctl:`, which runs `launchctl` through `sudo` and so asks for a
-  password at every upgrade.
+- `quit` sends the app a Quit, which ends its watcher first, so nothing brings the app back while
+  Homebrew replaces or removes the bundle. Homebrew reopens after an upgrade only an app its `quit`
+  found running, so an upgrade opens the new version, which records again.
+- No step touches launchd. An upgrade from a release that ran as a job runs that release's
+  directives, which unload the job and delete its plist, and the new version's first start removes
+  whatever they left.
+- `zap` still names the login plist, which stays where no later release ever started.
 
-These steps ran through `brew` on 2026-12-18, from a local tap over the 0.5.0 bundle. The install
-left no job, plist or process, and the first open registered the agent with one collector. Two
-upgrades, one with the window shown and one with the agent hidden, each quit the agent and
-reopened the new version, with one collector and its window. The uninstall left no job, plist,
-app or process, and kept the recording.
-
-**What the tests reach.** Registration and the handover talk to launchd, the notifications and the
-alerts through ports whose fakes keep the jobs launchd holds, so the check never loads a job, writes
-the user's plists or shows an alert. `just agent-check`, which CI runs, holds the launchd adapter
-and the handover to the real launchd with a test build's agent, through a crash, a Quit, an open and
-an unregistration. The alerts, which wait for a press, are observed by hand with a test build
-registered with `just agent-register`. A plist bootstrap and bootout leave no launchd override:
-`launchctl print gui/$UID` lists the same disabled services before and after.
+**What the tests reach.** The removal talks to launchd, and a failed start to the alert, through
+ports whose fakes keep the jobs launchd holds and the alerts shown, so the check never loads a job,
+writes the user's plists or shows an alert. `just launch-check`, which CI runs, opens a test
+build's bundle through Launch Services and reads what macOS then lists and runs: one app that
+finished launching, a closed start with no window, its window at a second open, its return after a
+kill, a Quit and a SIGTERM that stay quit, its log, and a job as an earlier release wrote it, which
+starts the app and is gone. No check shows the alert of a failed start. A plist bootstrap and
+bootout leave no launchd override: `launchctl print gui/$UID` lists the same disabled services
+before and after.
 
 ## Why the window does little work
 
@@ -421,14 +368,14 @@ measures a show, a range switch, a navigation and a hold.
 | --- | --- |
 | Who starts, restarts and stops the recording process? | [`live_launch.rs`](../desktop/src/live_launch.rs), [`recording_process.rs`](../desktop/src/recording_process.rs), [`recording_process_policy.rs`](../desktop/src/recording_process_policy.rs), [`recording_process_tests.rs`](../desktop/src/recording_process_tests.rs), [`recording_process_policy_tests.rs`](../desktop/src/recording_process_policy_tests.rs) |
 | What does the recording process write and tell the app? | [`files_run.rs`](../collector/src/files_run.rs), [`lifecycle.rs`](../recording_files/src/lifecycle.rs), [`files_state.rs`](../collector/tests/files_state.rs), [`files_kill.rs`](../collector/tests/files_kill.rs) |
-| How does the app become launchd's agent, and hand an open window to it? | [`agent.rs`](../desktop/src/agent.rs), [`agent_tests.rs`](../desktop/src/agent_tests.rs), [`agent_handover.rs`](../desktop/src/agent_handover.rs) |
+| How does the app macOS opens stay the only Flightdeck it lists, and come back after a crash? | [`live_launch.rs`](../desktop/src/live_launch.rs), [`live_launch_closed.rs`](../desktop/src/live_launch_closed.rs), [`relaunch.rs`](../desktop/src/relaunch.rs), [`launchd.rs`](../desktop/src/launchd.rs), [`app_log.rs`](../desktop/src/app_log.rs), [`launch_app.rs`](../desktop/tests/launch_app.rs) |
 | What survives closing the window? | [`live_background.rs`](../desktop/src/live_background.rs), [`live_background_tests.rs`](../desktop/src/live_background_tests.rs) |
 | When does a page read the files, and which charts read them? | [`live_files_chart.rs`](../desktop/src/live_files_chart.rs), [`live_files_watch.rs`](../desktop/src/live_files_watch.rs), [`live_files_chart_tests.rs`](../desktop/src/live_files_chart_tests.rs), [`live_files_watch_tests.rs`](../desktop/src/live_files_watch_tests.rs) |
 | Which lines does a chart draw? | [`live_files_projection.rs`](../desktop/src/live_files_projection.rs), [`read.rs`](../recording_files/src/read.rs), [`lines.rs`](../recording_files/src/lines.rs), [`live_files_projection_tests.rs`](../desktop/src/live_files_projection_tests.rs) |
 | What does a held second keep, and what lets it go? | [`live_hold.rs`](../desktop/src/live_hold.rs), [`live_files_hold_tests.rs`](../desktop/src/live_files_hold_tests.rs), [`live_hold_input_tests.rs`](../desktop/src/live_hold_input_tests.rs) |
 
 For development checks use the [contributor guide’s Check section](../CONTRIBUTING.md#check).
-The CI workflow runs `just agent-check` and `just check-desktop` in one job, and
+The CI workflow runs `just launch-check` and `just check-desktop` in one job, and
 `just check-root`, `just desktop-lint`, `just descriptor-check` and
 `just test-recording-capacity` each in a job of its own. The
 [native verification record](../desktop/LIVE.md) distinguishes automated checks

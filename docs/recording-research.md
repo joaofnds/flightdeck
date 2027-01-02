@@ -1163,8 +1163,9 @@ two readings, and no run has watched it.
 
 ## Running as a launch agent
 
-The [shipped agent](architecture.md#running-as-a-launch-agent) starts when the user opens
-the app. Its plist lives in Application Support so a new login leaves Flightdeck stopped.
+No launchd job runs the app. The process macOS starts from the bundle
+[is the app](architecture.md#running-as-the-app-macos-opens), and What the Dock shows, below,
+records what ruled the agent out.
 
 The 2026-12-01 trial considered starting at login and again after a crash, with a clean Quit
 leaving the agent stopped. It compared two ways to register the agent on this Mac,
@@ -1299,8 +1300,7 @@ It argues against `uninstall launchctl:`, which asks for a password and removes 
 every upgrade. An `uninstall script:` that runs the app's own executable fails the uninstall
 where the user deleted the app, so the build removes the agent with `/bin/launchctl bootout` and
 `/bin/rm` instead, and lets neither step, nor the postflight, fail the install, the upgrade or
-the uninstall. [The switch's cask](architecture.md#running-as-a-launch-agent) gives
-the steps and the reasons.
+the uninstall.
 
 Run through `brew` 7.0.15 on 2026-12-18, the postflight step failed with `launchctl bootstrap
 exit status: 5: Bootstrap failed: 5: Input/output error`, and brew still reported the install
@@ -1314,6 +1314,31 @@ lists `"dev.flightdeck.trial.agent" => enabled` among the user's launchd overrid
 the root-owned `/private/var/db/com.apple.xpc.launchd`. The Background Task Management store
 may still hold the trial's two items, which `sfltool dumpbtm` would list, but it needs an
 administrator. Both are inert, since nothing named by them exists.
+
+### What the Dock shows
+
+The trial read launchd and never the Dock. Launch Services lists the process it starts from a
+bundle as the app, and the Dock bounces that app's icon until the process says that its launch is
+over. The process an open started loaded the job and exited without saying so. Launch Services
+keeps an app that exited for as long as a launchd job it loaded runs, so macOS listed two
+Flightdecks for as long as the agent ran, one of them an icon that went on bouncing. On
+macOS 27.3 (26C62), an hour and 49 minutes after an open of release 0.8.32, `lsappinfo list` still
+gave both:
+
+```text
+109) "Flightdeck" ASN:0x0-0x23c84c61:
+    bundleID="dev.flightdeck.desktop"
+    pid = 27928 ... !cgsConnection !signalled type="Foreground" ... (exited-with-subordinates)
+    loadedJobs:"dev.flightdeck.desktop"
+110) "Flightdeck" ASN:0x0-0x23c85c62: (in front)
+    bundleID="dev.flightdeck.desktop"
+    pid = 27997 ... type="Foreground" flavor=2 ... Arch=ARM64
+```
+
+The first entry lasts as long as the job it names under `loadedJobs`. An opened process that
+finished its launch before it exited might stop the bounce, which was not tried, and would by
+that reading still leave two entries. So the process macOS starts now stays and is the app, and a
+watcher it starts has Launch Services open it again after a crash, which lists one app.
 
 ## The recording's files measured
 
@@ -2574,9 +2599,9 @@ user's memory budget, which needs the same sizing.
 
 ## Recommended pipeline
 
-1. A Rust collector runs under the app, which runs as the user's launch agent from a plist it
-   writes and loads at each open (Running as a launch agent), so recording goes on while the
-   window is closed. It runs one clock that ticks each second,
+1. A Rust collector runs under the app, which stays in the menu bar once its window closes and
+   comes back after a crash (Running as a launch agent gives what ruled a launchd job out), so
+   recording goes on while the window is closed. It runs one clock that ticks each second,
    with groups at 10 and 60 seconds, on absolute deadlines at the default quality of
    service, and records its own slips. It reads coalition totals independently of Apps and
    watches every process with kqueue, and after every wake that carries a fork walks the
@@ -2601,7 +2626,7 @@ user's memory budget, which needs the same sizing.
    operation, result and cache limits.
 
 The dated week-query experiment under Where it is kept selects step 3's storage.
-The collector and separate persister implement step 3. Launch-agent registration remains a future caller. Legacy layout-2 rings retain their
+The collector and separate persister implement step 3. Legacy layout-2 rings retain their
 readings, with unknown observation timestamps and an all-zero unknown boot identity.
 Choose UTF-8 recording roots without `*`, `?` or `[`. Creation accepts other paths, but
 the query API and checker refuse them so an engine file pattern cannot expand a private

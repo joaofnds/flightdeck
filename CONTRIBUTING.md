@@ -55,8 +55,8 @@ check` runs it first. `check-desktop` tests that workspace through `desktop-test
 build made. `descriptor-check` runs the trials of open file and socket histories. CI also runs
 `just test-recording-capacity` in its capacity job, which builds the recording's hour and day
 files at the format's bounds, optimized. It is separate from `just check` and opt-in locally.
-So is `just agent-check`, which CI's desktop job runs, since it loads a test build's launch
-agent into launchd and shows its window, once in full screen.
+So is `just launch-check`, which CI's desktop job runs, since it opens a test build's app as a
+click on its icon does and shows its window, once in full screen.
 
 On `main`, CI aims to finish in under ten minutes. When all five jobs restore their exact
 Rust cache keys, the check fails if more than 15 minutes elapse from the start of the run
@@ -232,11 +232,10 @@ replaces the one there. The bundle has no Developer ID signature and is not nota
 cask clears the quarantine macOS sets on a download. Clear it on a copy downloaded by hand
 with `xattr -cr Flightdeck.app`. The bundle is built only for Apple chips.
 
-Opening the app makes it a launch agent, which keeps it recording with its window closed and
-starts it again after a crash. It stops at Quit and never starts by itself at login.
-Uninstalling the cask removes the agent. `brew upgrade --cask flightdeck` quits the running app,
-which asks its recording to stop, replaces the bundle and opens the new version, which records
-again.
+The opened app keeps recording with its window closed and comes back after a crash. It stops at
+Quit and never starts by itself at login. Uninstalling the cask quits it.
+`brew upgrade --cask flightdeck` quits the running app, which asks its recording to stop,
+replaces the bundle and opens the new version, which records again.
 
 ## Design research
 

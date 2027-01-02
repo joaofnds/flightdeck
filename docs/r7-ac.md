@@ -42,7 +42,7 @@ For the longer trial, run C alone with `--seconds 3630`. Starting two seconds in
 
 ## Desktop
 
-Run the packaged app directly with `--agent` for 66 seconds, or use `--seconds 66 --page overview` and `--page apps`. To test failure, put a regular file at `open` inside a disposable recording. Each agent logged three refusals. Each pair gives B then C.
+Run the packaged app directly with `--closed`, which the build measured here named `--agent`, for 66 seconds, or use `--seconds 66 --page overview` and `--page apps`. To test failure, put a regular file at `open` inside a disposable recording. Each agent logged three refusals. Each pair gives B then C.
 
 | Mode | Desktop CPU % | Recorder CPU % | Desktop peak MiB | Simultaneous MiB | Tick to draw p95 in ms |
 | --- | ---: | ---: | ---: | ---: | ---: |
