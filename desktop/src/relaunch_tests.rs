@@ -1,10 +1,11 @@
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::io::{self, Read};
-use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::{earlier_open, watch};
+use super::{run_earlier_open, run_watch};
+use crate::app_bundle::Bundle;
+use crate::launchd::tests::{Home, label};
 
 /// The pipe of an app that ends once it has run `lasts`, which is when a read of it returns.
 struct Life<'clock> {
@@ -28,7 +29,7 @@ fn watched(lasts: Duration, words: &[&str]) -> io::Result<Option<Vec<OsString>>>
     };
     let words = words.iter().map(OsString::from);
 
-    let open = watch(words, &mut life, || clock.get())?;
+    let open = run_watch(words, &mut life, || clock.get())?;
 
     Ok(open.map(|open| {
         let program = std::iter::once(open.get_program());
@@ -80,15 +81,25 @@ fn a_watcher_told_no_bundle_is_refused() {
     assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
 }
 
+/// The bundle a release installs, with the label the launchd tests use.
+fn installed() -> Bundle {
+    Bundle {
+        label: label(),
+        executable: "/Applications/Flightdeck.app/Contents/MacOS/flightdeck".into(),
+    }
+}
+
 #[test]
 fn a_job_an_earlier_release_left_opens_the_app_closed_on_what_the_job_named() {
     // Goal: launchd starts this release from the job an earlier one left, after a crash of the
     // app that release ran. What it starts is then the app macOS lists, recording where the job
     // said, with no window the user did not ask for.
-    // Method: read what the job's start runs, given the words the job's plist named.
+    // Method: read what the job's start runs, given the words the job's plist named, in a home
+    // with no plist for logins.
+    let home = Home::new("earlier-open");
     let words = ["--files", "/f", "--control", "/s"].map(OsString::from);
 
-    let open = earlier_open(Path::new("/Applications/Flightdeck.app"), words.into_iter());
+    let open = run_earlier_open(&installed(), &home.login_agents(), words.into_iter());
 
     let expected = [
         "/usr/bin/open",
@@ -102,7 +113,22 @@ fn a_job_an_earlier_release_left_opens_the_app_closed_on_what_the_job_named() {
         "/s",
         "--closed",
     ];
+    let open = open.unwrap().unwrap();
     let program = std::iter::once(open.get_program());
     let ran: Vec<_> = program.chain(open.get_args()).collect();
     assert_eq!(ran, expected.map(std::ffi::OsStr::new));
+}
+
+#[test]
+fn a_job_an_early_release_loaded_at_logins_opens_nothing_and_loses_its_plist() {
+    // Goal: Flightdeck never starts at a login. An early release left a plist that launchd loads
+    // at every login, which starts this release once that one's bundle is replaced.
+    // Method: read what the job's start runs in a home with that plist left.
+    let home = Home::new("earlier-login");
+    let left = home.login_plist_left();
+
+    let open = run_earlier_open(&installed(), &home.login_agents(), std::iter::empty());
+
+    assert!(open.unwrap().is_none());
+    assert!(!left.exists());
 }

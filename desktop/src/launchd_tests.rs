@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::{Label, Launchd, earlier_remove, unregister};
+use super::{Label, Launchd, earlier_remove, login_plist_remove, unregister};
 
 /// launchd as a map of the jobs it holds, each with the plist text it read at its bootstrap and
 /// whether it runs, answering as `launchctl` does: a bootstrap of a job it holds fails, and so do
@@ -151,13 +151,13 @@ impl Home {
         self.0.join("Flightdeck")
     }
 
-    fn login_agents(&self) -> PathBuf {
+    pub fn login_agents(&self) -> PathBuf {
         self.0.join("LaunchAgents")
     }
 
     /// Puts a plist of the job where launchd loads it at login, as an early release registered
     /// it.
-    fn login_plist_left(&self) -> PathBuf {
+    pub fn login_plist_left(&self) -> PathBuf {
         let path = self.login_agents().join(format!("{LABEL}.plist"));
         std::fs::create_dir_all(self.login_agents()).unwrap();
         std::fs::write(&path, "<plist/>").unwrap();
@@ -273,6 +273,55 @@ fn a_job_launchd_keeps_still_loses_the_plist_that_starts_it_at_login() {
     let removed = earlier_remove(&label(), &home.plists(), &home.login_agents(), &mut launchd);
 
     assert!(removed.is_err());
+    assert!(!left.exists());
+}
+
+#[test]
+fn a_login_plist_that_stays_is_said_beside_a_job_that_stays() {
+    // Goal: the log says that the app will still start at a login, even where the job launchd
+    // keeps failed the removal too.
+    // Method: leave a folder where the login plist would be, which no removal of a file
+    // deletes, and fail the bootout of a loaded job.
+    let home = Home::new("earlier-both");
+    std::fs::create_dir_all(home.login_agents().join(format!("{LABEL}.plist"))).unwrap();
+    let mut launchd = FakeLaunchd::holding(&home);
+    launchd.fail_next_bootout();
+
+    let removed = earlier_remove(&label(), &home.plists(), &home.login_agents(), &mut launchd);
+
+    let said = removed.unwrap_err().to_string();
+    assert!(said.contains("launchd still holds the job"), "{said}");
+    assert!(said.contains("at every login"), "{said}");
+}
+
+#[test]
+fn a_login_plist_that_stays_alone_is_said_to_start_the_app_at_every_login() {
+    // Goal: where only the login plist stays, the log says what that costs the user, which the
+    // system's error for the file does not.
+    // Method: leave a folder where the login plist would be, with no job for launchd to unload.
+    let home = Home::new("earlier-login-stays");
+    std::fs::create_dir_all(home.login_agents().join(format!("{LABEL}.plist"))).unwrap();
+    let mut launchd = FakeLaunchd::default();
+
+    let removed = earlier_remove(&label(), &home.plists(), &home.login_agents(), &mut launchd);
+
+    let said = removed.unwrap_err().to_string();
+    assert!(said.contains("at every login"), "{said}");
+}
+
+#[test]
+fn a_login_plist_an_early_release_left_is_deleted_and_said() {
+    // Goal: a start launchd made from the plist it loads at every login can tell that it was,
+    // and that plist never starts anything again.
+    // Method: delete the login plist from a home that has one, then from the same home again.
+    let home = Home::new("login-left");
+    let left = home.login_plist_left();
+
+    let first = login_plist_remove(&label(), &home.login_agents()).unwrap();
+    let second = login_plist_remove(&label(), &home.login_agents()).unwrap();
+
+    assert!(first);
+    assert!(!second);
     assert!(!left.exists());
 }
 

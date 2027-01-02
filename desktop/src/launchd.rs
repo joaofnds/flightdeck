@@ -67,29 +67,45 @@ pub fn unregister(label: &Label, directory: &Path, launchd: &mut impl Launchd) -
     if launchd.holds(label)? {
         launchd.bootout(label)?;
     }
-    plist_remove(label, directory)
+    plist_remove(label, directory)?;
+    Ok(())
 }
 
 /// Removes what an earlier release left for launchd, which kept its app running as a job of
 /// `label`: the job, its plist in `plists`, and the plist a release before that left in
 /// `login_agents`, where launchd loads one at every login. The login plist goes first, so a job
-/// launchd will not unload fails the removal and still never starts the app at a login.
+/// launchd will not unload fails the removal and still never starts the app at a login. Where
+/// both stay, the error says both.
 pub fn earlier_remove(
     label: &Label,
     plists: &Path,
     login_agents: &Path,
     launchd: &mut impl Launchd,
 ) -> io::Result<()> {
-    let login_removed = plist_remove(label, login_agents);
-    unregister(label, plists, launchd)?;
-    login_removed
+    let login_removed = login_plist_remove(label, login_agents);
+    let unloaded = unregister(label, plists, launchd);
+    match (login_removed, unloaded) {
+        (Ok(_), unloaded) => unloaded,
+        (Err(login), Ok(())) => Err(io::Error::other(format!(
+            "the plist that starts the app at every login stays: {login}"
+        ))),
+        (Err(login), Err(job)) => Err(io::Error::other(format!(
+            "{job}, and the plist that starts the app at every login stays: {login}"
+        ))),
+    }
 }
 
-/// Deletes the plist of `label` from `directory`, where it is there.
-fn plist_remove(label: &Label, directory: &Path) -> io::Result<()> {
+/// Deletes the plist an early release left for `label` in `login_agents`, where launchd loads it
+/// at every login, and says whether one was there.
+pub fn login_plist_remove(label: &Label, login_agents: &Path) -> io::Result<bool> {
+    plist_remove(label, login_agents)
+}
+
+/// Deletes the plist of `label` from `directory`, and says whether it was there.
+fn plist_remove(label: &Label, directory: &Path) -> io::Result<bool> {
     match std::fs::remove_file(plist_path(label, directory)) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     }
 }

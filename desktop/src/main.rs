@@ -139,7 +139,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Err("--installed needs automation and release or build".into());
         }
         Some(relaunch::FLAG) => return Ok(relaunch::run()?),
-        Some(relaunch::EARLIER_FLAG) => return relaunch::run_earlier(),
+        Some(relaunch::EARLIER_FLAG) => {
+            relaunch::run_earlier();
+            return Ok(());
+        }
         Some("--descriptor-trial" | "--descriptor-trial-job" | "--descriptor-child") => {
             return Err("descriptor trials need automation and exactly one mode".into());
         }

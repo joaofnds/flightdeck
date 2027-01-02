@@ -91,36 +91,60 @@ impl Watcher {
 /// in this process's place once the app that started it is gone.
 pub fn run() -> io::Result<()> {
     let words = std::env::args_os().skip(2);
-    match watch(words, &mut io::stdin().lock(), Instant::now)? {
+    match run_watch(words, &mut io::stdin().lock(), Instant::now)? {
         Some(mut open) => Err(open.exec()),
         None => Ok(()),
     }
 }
 
-/// Runs this process as the launchd job an earlier release left, which launchd starts at a login
-/// and after a crash of the app that release ran: it has Launch Services open the bundle's app,
-/// closed, in this process's place. The app that opens is the one macOS lists, and it removes
-/// the job. The job ends as `open` does, cleanly, so launchd starts it no more.
-pub fn run_earlier() -> Result<(), Box<dyn std::error::Error>> {
-    let bundle = Bundle::main()?.ok_or("--agent starts only the app of a bundle")?;
-    let folder = bundle.folder().ok_or("Flightdeck's bundle has no folder")?;
-    Err(earlier_open(folder, std::env::args_os().skip(2))
-        .exec()
-        .into())
+/// Runs this process as the launchd job an earlier release left. launchd starts it after a crash
+/// of the app that release ran, and at a login where an early release left its plist for
+/// logins. It ends cleanly whatever it met, since launchd starts the job again after any other
+/// end, every ten seconds with no end.
+pub fn run_earlier() {
+    if let Err(error) = run_earlier_start() {
+        eprintln!("Flightdeck's earlier launchd job started no app: {error}");
+    }
 }
 
-/// What opens the app of `bundle` closed, on the `words` the job's plist named.
-fn earlier_open(bundle: &Path, words: impl Iterator<Item = OsString>) -> Command {
-    open(
-        bundle.as_os_str(),
-        words.chain([OsString::from("--closed")]),
-    )
+/// Has Launch Services open the bundle's app, closed, unless the start is one launchd made at a
+/// login. The app that opens is the one macOS lists, and it removes the job.
+fn run_earlier_start() -> Result<(), Box<dyn std::error::Error>> {
+    let bundle = Bundle::main()?.ok_or("--agent starts only the app of a bundle")?;
+    let login_agents = crate::account::home()?.join("Library/LaunchAgents");
+    let words = std::env::args_os().skip(2);
+    let Some(mut open) = run_earlier_open(&bundle, &login_agents, words)? else {
+        return Ok(());
+    };
+
+    let opened = open.status()?;
+    if !opened.success() {
+        return Err(format!("open ended with {opened}").into());
+    }
+    Ok(())
+}
+
+/// What opens the app of `bundle` closed, on the `words` the job's plist named. It is nothing
+/// where an early release left its plist in `login_agents`, which this deletes: launchd loads
+/// that plist at every login, and the app never starts at one.
+fn run_earlier_open(
+    bundle: &Bundle,
+    login_agents: &Path,
+    words: impl Iterator<Item = OsString>,
+) -> Result<Option<Command>, Box<dyn std::error::Error>> {
+    let folder = bundle.folder().ok_or("Flightdeck's bundle has no folder")?;
+    if crate::launchd::login_plist_remove(&bundle.label, login_agents)? {
+        return Ok(None);
+    }
+
+    let words = words.chain([OsString::from("--closed")]);
+    Ok(Some(open(folder.as_os_str(), words)))
 }
 
 /// Waits for `input` to end, which is the app's end, and gives what opens the bundle `words`
 /// starts with, on the arguments that follow it: nothing where the app ran less than
 /// `LIVED_MIN` by `now`.
-fn watch(
+fn run_watch(
     mut words: impl Iterator<Item = OsString>,
     input: &mut impl Read,
     now: impl Fn() -> Instant,
